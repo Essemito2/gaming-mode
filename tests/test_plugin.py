@@ -12,6 +12,8 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -282,6 +284,79 @@ class TestToolAdapter(PluginBase):
         data = json.loads(self.gm.handle_tool({"command": "off"}))
         self.assertTrue(data["success"])
         self.assertIn("already OFF", data["message"])
+
+
+class TestI18n(unittest.TestCase):
+    """Catalog loader: English base, per-key fallback, language resolution."""
+
+    def setUp(self):
+        from gaming import i18n
+        self.i18n = i18n
+        self._tmp = tempfile.TemporaryDirectory()
+        self.locales = Path(self._tmp.name) / "locales"
+        self.locales.mkdir()
+        # snapshot module globals, point the loader at a temp dir
+        self._saved = (i18n._LANG, i18n._CATALOG, i18n._LOCALES_DIR)
+        i18n.configure(locales_dir=self.locales)
+
+    def tearDown(self):
+        (self.i18n._LANG, self.i18n._CATALOG, self.i18n._LOCALES_DIR) = self._saved
+        self.i18n._LANG = None  # force re-resolution on the next t()
+        self._tmp.cleanup()
+
+    def write_catalog(self, lang: str, **keys) -> None:
+        (self.locales / f"{lang}.json").write_text(json.dumps(keys), encoding="utf-8")
+
+    def test_default_is_english(self):
+        self.i18n.set_language("en")
+        self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
+
+    def test_catalog_overrides_keys(self):
+        self.write_catalog("xx", off_already="Modalità gaming già spenta.")
+        self.i18n.set_language("xx")
+        self.assertEqual(self.i18n.t("off_already"), "Modalità gaming già spenta.")
+        # a key not in the catalog falls back to English per key
+        self.assertEqual(self.i18n.t("on_already", since="now"),
+                         "Gaming mode is already ON (since now).")
+
+    def test_catalog_placeholders(self):
+        self.write_catalog("xx", auto_set="Auto-off: tutti i giorni alle {hour:02d}:00.")
+        self.i18n.set_language("xx")
+        self.assertEqual(self.i18n.t("auto_set", hour=5), "Auto-off: tutti i giorni alle 05:00.")
+
+    def test_placeholder_mismatch_falls_back_to_english(self):
+        self.write_catalog("xx", on_ok="ON — {missing_placeholder} will unload")
+        self.i18n.set_language("xx")
+        out = self.i18n.t("on_ok", models="m1")
+        self.assertIn("Gaming mode ON", out)
+
+    def test_missing_catalog_falls_back_to_english(self):
+        self.i18n.set_language("fr")  # no locales/fr.json in the temp dir
+        self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
+
+    def test_broken_catalog_falls_back_to_english(self):
+        (self.locales / "xx.json").write_text("{not json", encoding="utf-8")
+        self.i18n.set_language("xx")
+        self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
+
+    def test_non_string_values_ignored(self):
+        (self.locales / "xx.json").write_text(
+            json.dumps({"off_already": 42, "auto_status": "ok: {value}."}),
+            encoding="utf-8")
+        self.i18n.set_language("xx")
+        self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
+        self.assertEqual(self.i18n.t("auto_status", value="off"), "ok: off.")
+
+    def test_env_var_wins(self):
+        self.write_catalog("xx", off_already="ENV XX.")
+        with unittest.mock.patch.dict(os.environ, {"HERMES_LANGUAGE": "xx"}):
+            self.i18n.configure(locales_dir=self.locales)
+            self.assertEqual(self.i18n.t("off_already"), "ENV XX.")
+
+    def test_unknown_env_language_is_english(self):
+        with unittest.mock.patch.dict(os.environ, {"HERMES_LANGUAGE": "klingon"}):
+            self.i18n.configure(locales_dir=self.locales)
+            self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
 
 
 if __name__ == "__main__":

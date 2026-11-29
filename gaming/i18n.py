@@ -1,17 +1,38 @@
 """User-facing strings (English base).
 
-All user-visible text lives in this one module on purpose. When we decide to
-adapt the plugin to the languages Hermes supports, two paths are available
-without touching the core:
+All user-visible text lives in this one module on purpose. English is the
+base language: every key in ``_M`` is the fallback, so a fresh install and
+any unshipped language behave identically (English).
 
-1. JSON catalogs (same approach as hermes-gaming-tray's ``translations/``):
-   add a loader here that picks a catalog file and merges it over ``_M``.
-   Adding a language = dropping one JSON file.
+Adding a language
+-----------------
+Drop one JSON catalog in the plugin's ``locales/`` directory — no code
+changes, no change to ``_M``:
 
-2. Hermes locale packs (native): declare ``provides_locales: [it]`` in
-   plugin.yaml and add ``locales/it.yaml`` — the loader registers the strings
-   with the CLI/gateway/TUI/desktop without any Python.
+    locales/it.json  ->  {"off_already": "Modalità gaming già spenta."}
+
+Only the keys you want to override are needed; a missing key (or a missing
+file) falls back to English per key. Placeholders must match the English
+ones (``{models}``, ``{since}``, ...); a mismatched key renders in English.
+
+Which language is active follows the same order as Hermes itself
+(``agent/i18n``): ``HERMES_LANGUAGE`` env (per-profile ``.env``) > the
+profile's ``display.language`` config > ``en``. The language is resolved
+once per process start, like Hermes' own locale layers — after changing
+the language, restart the gateway.
+
+The ``provides_locales`` / Hermes-locale-pack route is *not* used on
+purpose: those translate Hermes' own static UI strings, while this plugin's
+messages are tool/command output, which Hermes leaves untouched.
 """
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+
+log = logging.getLogger("gaming_mode")
 
 _M = {
     # pre_llm_call block message (what any session sees while gaming mode is ON)
@@ -52,8 +73,92 @@ _M = {
     "recovered": "Gaming mode was ON when the gateway (re)started; the model is being unloaded to free VRAM.",
 }
 
+# ---------------- catalog loading ----------------
 
-def t(key, **kwargs):
-    """Translate a message key; missing kwargs are left as-is by str.format."""
-    text = _M[key]
-    return text.format(**kwargs) if kwargs else text
+_DEFAULT_LOCALES = Path(__file__).resolve().parent.parent / "locales"
+_LOCALES_DIR: Path = _DEFAULT_LOCALES
+_LANG: str | None = None    # resolved lazily on the first t(); None until then
+_CATALOG: dict = {}         # active-language catalog ({} for English)
+
+
+def configure(locales_dir: "str | os.PathLike | None" = None) -> None:
+    """Point the loader at an alternate locales/ directory (tests) and reset
+    the cached language so the next ``t()`` re-resolves."""
+    global _LOCALES_DIR, _LANG, _CATALOG
+    _LOCALES_DIR = Path(locales_dir) if locales_dir is not None else _DEFAULT_LOCALES
+    _LANG = None
+    _CATALOG = {}
+
+
+def set_language(lang: str) -> None:
+    """Force the active language and (re)load its catalog (tests / explicit use)."""
+    global _LANG, _CATALOG
+    _LANG = _normalize(lang)
+    _CATALOG = _load_catalog(_LANG)
+
+
+def _normalize(lang) -> str:
+    return str(lang or "en").strip().lower() or "en"
+
+
+def _resolve_language() -> str:
+    """Same precedence as Hermes (``agent/i18n``): HERMES_LANGUAGE >
+    ``display.language`` > ``en``. The config read is lazy and defensive so
+    this module stays importable outside Hermes (unit tests)."""
+    env_lang = os.environ.get("HERMES_LANGUAGE", "")
+    if env_lang.strip():
+        return _normalize(env_lang)
+    try:
+        from hermes_cli.config import load_config_readonly  # public plugin API
+        cfg = load_config_readonly() or {}
+        val = (cfg.get("display") or {}).get("language")
+        if isinstance(val, str) and val.strip():
+            return _normalize(val)
+    except Exception:
+        pass  # no Hermes config visible (tests / CLI tooling) -> English
+    return "en"
+
+
+def _load_catalog(lang: str) -> dict:
+    """Load ``locales/<lang>.json``; only known keys with string values
+    survive, anything else is dropped (and unknown keys are logged)."""
+    if lang == "en":
+        return {}
+    path = _LOCALES_DIR / f"{lang}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.info("gaming-mode i18n: no catalog for %r (%s) — using English", lang, path)
+        return {}
+    if not isinstance(data, dict):
+        log.warning("gaming-mode i18n: %s is not a JSON object — using English", path)
+        return {}
+    unknown = [k for k in data if k not in _M]
+    if unknown:
+        log.warning(
+            "gaming-mode i18n: %s has unknown keys (ignored): %s",
+            path.name, ", ".join(sorted(unknown)))
+    return {k: v for k, v in data.items() if isinstance(v, str) and k in _M}
+
+
+# ---------------- public API ----------------
+
+def t(key: str, **kwargs) -> str:
+    """Translate a message key; a missing catalog or key falls back to English."""
+    if _LANG is None:
+        set_language(_resolve_language())
+    text = _CATALOG.get(key, _M[key])
+    if not kwargs:
+        return text
+    try:
+        return text.format(**kwargs)
+    except (KeyError, IndexError, ValueError):
+        # Placeholder mismatch in the catalog -> English for that key, the
+        # same guarantee Hermes gives for its locale packs.
+        log.warning(
+            "gaming-mode i18n: placeholder mismatch in key %r (%s) — using English",
+            key, _LANG)
+        try:
+            return _M[key].format(**kwargs)
+        except (KeyError, IndexError, ValueError):
+            return _M[key]

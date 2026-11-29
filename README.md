@@ -80,15 +80,22 @@ router and a dict-backed state.
 ## Language (i18n)
 
 All user-facing strings live in `gaming/i18n.py` (English base, by design).
-When we adapt the plugin to the languages Hermes supports, two paths are
-available without touching the core:
+The active language follows the same precedence as Hermes itself:
+`HERMES_LANGUAGE` env (per-profile `.env`) > the profile's `display.language`
+config > `en`.
 
-1. **JSON catalogs** (like `hermes-gaming-tray`): add a loader in `i18n.py`
-   that merges a `translations/<lang>.json` over the base dict — adding a
-   language is one file.
-2. **Hermes locale packs** (native): declare `provides_locales` in
-   `plugin.yaml` and ship `locales/<id>.yaml`; the loader registers them with
-   CLI/gateway/TUI/desktop without Python.
+Adding a language is **one JSON file** in `locales/` — no code changes, and a
+missing key or file falls back to English per key:
+
+```json
+// locales/it.json
+{ "off_already": "Modalità gaming già spenta." }
+```
+
+The intended target set is the 17 languages Hermes bundles
+(`en` base, `af`, `ar`, `de`, `es`, `fr`, `ga`, `hu`, `it`, `ja`, `ko`, `pt`,
+`ru`, `tr`, `uk`, `zh`, `zh-hant`); catalogs are shipped as needed. See
+[locales/README.md](locales/README.md) for the full convention.
 
 ## Relationship to hermes-gaming-tray
 
