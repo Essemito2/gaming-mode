@@ -20,7 +20,7 @@ _DESCRIPTION = (
     "Pause/resume the local llama.cpp model to free VRAM for gaming. "
     "command=on blocks new model turns and unloads the model; command=off resumes "
     "(sessions continue, the model reloads on the first request); command=status "
-    "shows the live state; command=auto shows or sets the daily auto-off hour."
+    "shows the live state; command=auto shows or sets the daily auto-off (HH:MM)."
 )
 
 _SCHEMA = {
@@ -40,8 +40,17 @@ _SCHEMA = {
             "maximum": 23,
             "description": (
                 "Only with command=auto: hour of day (0-23, local time) for the daily "
-                "auto-off. Omit to just show the current schedule; to disable, use the "
-                "/gaming auto off slash command."
+                "auto-off. Use with 'minute' to set HH:MM. Omit to just show the "
+                "current schedule; to disable, use the /gaming auto off slash command."
+            ),
+        },
+        "minute": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 59,
+            "description": (
+                "Only with command=auto and 'hour': minutes (0-59) for the daily "
+                "auto-off (sets the HH:MM schedule). Omit for :00."
             ),
         },
     },
@@ -64,8 +73,8 @@ def register(ctx):
     ctx.register_command(
         "gaming",
         core.handle_command,
-        description="Gaming mode: /gaming on | off | status | auto [hour 0-23]",
-        args_hint="on|off|status|auto [hour]",
+        description="Gaming mode: /gaming on | off | status | auto [HH[:MM]] | auto off",
+        args_hint="on|off|status|auto [HH[:MM]]",
     )
     ctx.register_hook("pre_llm_call", core.hook_pre_llm_call)
 

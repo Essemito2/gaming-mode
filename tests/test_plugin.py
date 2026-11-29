@@ -218,6 +218,43 @@ class TestGamingMode(PluginBase):
         self.assertTrue(res["success"])
         self.assertIsNone(gm.auto_hour)
 
+    def test_auto_minutes(self):
+        gm = self.gm
+        res = gm.op_auto(hour=5, minute=30)
+        self.assertTrue(res["success"])
+        self.assertEqual(gm.auto_minutes, 5 * 60 + 30)
+        self.assertEqual(gm.auto_hour, 5)
+        self.assertIn("05:30", res["message"])
+        # legacy :00 via hour only
+        res = gm.op_auto(hour=7)
+        self.assertEqual(gm.auto_minutes, 7 * 60)
+        self.assertIn("07:00", res["message"])
+        # invalid minute rejected
+        res = gm.op_auto(hour=5, minute=70)
+        self.assertFalse(res["success"])
+        self.assertIn("Invalid auto-off time", res["error"])
+
+    def test_auto_legacy_state_migration(self):
+        # pre-0.1.2 state stored only auto_hour (int) -> auto_minutes reads it
+        st = FakeState()
+        st.d = {"auto_hour": 5}
+        gm = core.GamingMode(state=st, server_info_path=Path("missing"))
+        self.assertEqual(gm.auto_minutes, 5 * 60)
+        self.assertEqual(gm.auto_hour, 5)
+        res = gm.op_status()
+        self.assertEqual(res["state"]["auto_off"], "05:00")
+
+    def test_next_off_after(self):
+        import datetime as dt
+        gm = self.gm
+        gm.op_auto(hour=5, minute=30)
+        self.assertEqual(gm._next_off_after(dt.datetime(2026, 11, 29, 4, 0)),
+                         dt.datetime(2026, 11, 29, 5, 30))
+        self.assertEqual(gm._next_off_after(dt.datetime(2026, 11, 29, 6, 0)),
+                         dt.datetime(2026, 11, 30, 5, 30))
+        gm.op_auto(disable=True)
+        self.assertIsNone(gm._next_off_after(dt.datetime(2026, 11, 29, 4, 0)))
+
     def test_pid_alive(self):
         self.assertTrue(server.pid_alive(os.getpid()))
         self.assertFalse(server.pid_alive(0))
@@ -225,6 +262,30 @@ class TestGamingMode(PluginBase):
     def test_pid_alive_huge(self):
         # a definitely-dead pid: 4194304-ish pids don't exist on typical kernels
         self.assertFalse(server.pid_alive(4194000 + 999))
+
+
+class TestCatchup(unittest.TestCase):
+    def _gm(self, since, auto_minutes):
+        gm = core.GamingMode(state=FakeState(), server_info_path=Path("missing"))
+        gm._set("active", True)
+        gm._set("since", since)
+        gm._set("auto_minutes", auto_minutes)
+        return gm
+
+    def test_catchup_fires_when_deadline_passed(self):
+        # turned on 3 days ago, auto-off 12:00 daily -> deadline long past
+        gm = self._gm(time.time() - 3 * 86400, 12 * 60)
+        self.assertTrue(gm.active)
+        gm.recover_on_load()
+        self.assertFalse(gm.active)
+        self.assertIn("turned off automatically", gm._get("note"))
+
+    def test_no_catchup_when_deadline_future(self):
+        # turned on "now" -> the next auto-off is in the future -> stay on
+        gm = self._gm(time.time(), 12 * 60)
+        gm.recover_on_load()
+        self.assertTrue(gm.active)
+        self.assertEqual(gm.auto_minutes, 12 * 60)
 
 
 class TestCommandAdapter(PluginBase):
@@ -250,6 +311,16 @@ class TestCommandAdapter(PluginBase):
         out = self.gm.handle_command("auto off")
         self.assertIn("disabled", out)
         self.assertIsNone(self.gm.auto_hour)
+
+    def test_command_hhmm(self):
+        out = self.gm.handle_command("auto 5:30")
+        self.assertIn("05:30", out)
+        self.assertEqual(self.gm.auto_minutes, 5 * 60 + 30)
+        self.assertIn("Usage:", self.gm.handle_command("auto 5:70"))  # bad minute
+        self.assertIn("Usage:", self.gm.handle_command("auto 25:00"))  # bad hour
+        out = self.gm.handle_command("auto off")
+        self.assertIn("disabled", out)
+        self.assertIsNone(self.gm.auto_minutes)
 
     def test_command_bad(self):
         out = self.gm.handle_command("bogus")
@@ -278,6 +349,20 @@ class TestToolAdapter(PluginBase):
         data = json.loads(self.gm.handle_tool({"command": "auto", "hour": 25}))
         self.assertFalse(data["success"])
         data = json.loads(self.gm.handle_tool({"command": "auto", "hour": "seven"}))
+        self.assertFalse(data["success"])
+
+    def test_tool_minute(self):
+        data = json.loads(self.gm.handle_tool({"command": "auto", "hour": 5, "minute": 30}))
+        self.assertTrue(data["success"])
+        self.assertEqual(self.gm.auto_minutes, 5 * 60 + 30)
+        data = json.loads(self.gm.handle_tool({"command": "auto", "minute": 5}))
+        self.assertTrue(data["success"])
+        self.assertEqual(self.gm.auto_minutes, 5)
+
+    def test_tool_bad_minute(self):
+        data = json.loads(self.gm.handle_tool({"command": "auto", "hour": 5, "minute": 60}))
+        self.assertFalse(data["success"])
+        data = json.loads(self.gm.handle_tool({"command": "auto", "hour": 5, "minute": "xx"}))
         self.assertFalse(data["success"])
 
     def test_tool_off(self):

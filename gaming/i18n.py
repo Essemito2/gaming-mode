@@ -64,11 +64,13 @@ _M = {
         "request."
     ),
     "off_already": "Gaming mode is already OFF.",
-    "auto_set": "Auto-off set: gaming mode turns itself off every day at {hour:02d}:00 (local time).",
+    "auto_set": "Auto-off set: gaming mode turns itself off every day at {time} (local time).",
     "auto_disabled": "Auto-off disabled.",
     "auto_status": "Auto-off: {value}.",
+    "auto_bad_time": "Invalid auto-off time: use HH:MM (hour 0-23, minute 0-59), e.g. 05:30.",
+    "auto_off_catchup": "Gaming mode was ON but its auto-off time had already passed, so it was turned off automatically.",
     "status_header": "Gaming mode status",
-    "cmd_help": "Usage: /gaming on | off | status | auto [hour 0-23] | auto off",
+    "cmd_help": "Usage: /gaming on | off | status | auto [HH[:MM]] | auto off",
     "cmd_bad": "Unrecognized command. {help}",
     "recovered": "Gaming mode was ON when the gateway (re)started; the model is being unloaded to free VRAM.",
 }

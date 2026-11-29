@@ -15,13 +15,13 @@ reloads lazily on the first request — native runtime behaviour, no restart.
 | `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; the model unloads after in-flight work finishes. |
 | `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. |
 | `/gaming status` | Live snapshot: mode, per-model status, GPU/RAM usage, auto-off schedule. |
-| `/gaming auto 5` | Daily auto-off at 05:00 local time (like the `hermes-gaming` tray timer). |
+| `/gaming auto 5:30` | Daily auto-off at 05:30 local time (HH:MM; a bare hour like `5` means 05:00). |
 | `/gaming auto` | Show the current auto-off schedule. |
 | `/gaming auto off` | Disable auto-off. |
 
 The same operations are available to the agent as a `gaming` tool
-(`{"command": "on"|"off"|"status"|"auto", "hour": 0-23}`), so it can react to
-"pausa il modello, vado a giocare" without any slash command.
+(`{"command": "on"|"off"|"status"|"auto", "hour": 0-23, "minute": 0-59}`), so it
+can react to "pausa il modello, vado a giocare" without any slash command.
 
 ## What happens to running work
 
@@ -44,9 +44,15 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
 - Unloading uses the router's own HTTP API (`POST /models/unload`) — the same
   mechanism Hermes' local-runtime supervisor uses — with a busy probe
   (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
-- State (`active`, model list, `unloaded`, auto-off hour) is stored in the
+- The daily auto-off runs on an in-process timer (no systemd/cron needed). The
+  schedule is stored in plugin state as minutes-of-day (`HH:MM`), so a bare hour
+  like `5` and `5:30` both work.
+- State (`active`, model list, `unloaded`, auto-off schedule) is stored in the
   plugin's persistent state (`ctx.state`), so a gateway restart re-arms
   everything: if gaming mode was ON, the model is unloaded again at startup.
+- **Boot catch-up:** if gaming mode was ON and the auto-off that followed the
+  `on` has already elapsed (e.g. the PC was off through it), it fires on the
+  first gateway start instead of waiting another whole day.
 
 ## Requirements
 

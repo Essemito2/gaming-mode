@@ -15,7 +15,7 @@ Semantics
                resume on their next message; the model reloads lazily on the
                first request (native runtime behaviour).
 * ``status``-> live snapshot (mode, model statuses, memory, auto-off).
-* ``auto``  -> daily auto-off at HH:00 local time, kept in plugin state and
+* ``auto``  -> daily auto-off at HH:MM local time, kept in plugin state and
                re-armed on every gateway start (no systemd/cron dependency).
 
 Work pauses at the *turn* boundary: a running multi-step agent loop finishes
@@ -39,6 +39,7 @@ BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
+TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")  # HH:MM (validated numerically below)
 
 
 def _human_since(ts) -> str:
@@ -91,9 +92,22 @@ class GamingMode:
         return bool(self._get("unloaded", False))
 
     @property
+    def auto_minutes(self) -> int | None:
+        """Minutes-of-day (0-1439) for the daily auto-off, or None. Legacy
+        ``auto_hour`` (0-23, i.e. :00) pre-0.1.2 state is read through here."""
+        v = self._get("auto_minutes", None)
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1439:
+            return int(v)
+        h = self._get("auto_hour", None)  # legacy state key
+        if isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 23:
+            return int(h) * 60
+        return None
+
+    @property
     def auto_hour(self) -> int | None:
-        v = self._get("auto_hour", None)
-        return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+        """Legacy accessor: the hour part of ``auto_minutes`` (or None)."""
+        m = self.auto_minutes
+        return None if m is None else m // 60
 
     def since_str(self) -> str:
         return _human_since(self._get("since"))
@@ -105,6 +119,25 @@ class GamingMode:
                 self._set("since", time.time())
             for k, v in extra.items():
                 self._set(k, v)
+
+    @staticmethod
+    def _fmt_mm(minutes: int) -> str:
+        """Minutes-of-day (0-1439) as ``HH:MM``."""
+        return f"{int(minutes) // 60:02d}:{int(minutes) % 60:02d}"
+
+    @staticmethod
+    def _parse_time_arg(tok: str):
+        """Parse an auto-off argument: ``HH`` (0-23, legacy) or ``HH:MM``.
+        Returns ``(hour, minute)`` or ``None`` when unparseable/invalid."""
+        m = TIME_RE.fullmatch(tok)
+        if m:
+            h, mm = int(m.group(1)), int(m.group(2))
+            if 0 <= h <= 23 and 0 <= mm <= 59:
+                return h, mm
+            return None
+        if HOUR_RE.fullmatch(tok) and int(tok) <= 23:
+            return int(tok), 0
+        return None
 
     # ---------------- router ----------------
     def _info(self):
@@ -147,16 +180,27 @@ class GamingMode:
     def op_status(self) -> dict:
         return {"success": True, "message": i18n.t("status_header"), "state": self._status()}
 
-    def op_auto(self, hour: int | None = None, disable: bool = False) -> dict:
+    def op_auto(self, hour: int | None = None, minute: int | None = None,
+                disable: bool = False) -> dict:
         if disable:
-            self._set("auto_hour", None)
-            # the timer loop re-checks the hour every cycle and exits on its own
+            self._set("auto_minutes", None)
+            self._set("auto_hour", None)  # clear the legacy key
+            # the timer loop re-checks the schedule every cycle and exits on its own
             return {"success": True, "message": i18n.t("auto_disabled")}
-        if hour is not None:
-            self._set("auto_hour", int(hour))
+        if hour is not None or minute is not None:
+            try:
+                h = int(hour) if hour is not None else 0
+                m = int(minute) if minute is not None else 0
+            except (TypeError, ValueError):
+                return {"success": False, "error": i18n.t("auto_bad_time")}
+            if not (0 <= h <= 23 and 0 <= m <= 59):
+                return {"success": False, "error": i18n.t("auto_bad_time")}
+            minutes = h * 60 + m
+            self._set("auto_minutes", minutes)
+            self._set("auto_hour", None)  # drop the legacy key
             self._start_timer()
-            return {"success": True, "message": i18n.t("auto_set", hour=int(hour))}
-        value = "off" if self.auto_hour is None else f"{self.auto_hour:02d}:00 daily"
+            return {"success": True, "message": i18n.t("auto_set", time=self._fmt_mm(minutes))}
+        value = "off" if self.auto_minutes is None else f"{self._fmt_mm(self.auto_minutes)} daily"
         return {"success": True, "message": i18n.t("auto_status", value=value)}
 
     def _status(self) -> dict:
@@ -165,7 +209,7 @@ class GamingMode:
             "since": self.since_str(),
             "unloaded": self.unloaded,
             "models": {},
-            "auto_off": "off" if self.auto_hour is None else f"{self.auto_hour:02d}:00",
+            "auto_off": "off" if self.auto_minutes is None else self._fmt_mm(self.auto_minutes),
             "note": self._get("note", "") or "",
         }
         info = self._info()
@@ -278,38 +322,74 @@ class GamingMode:
 
     def _auto_off_loop(self) -> None:
         while True:
-            hour = self.auto_hour
-            if hour is None:
+            if self.auto_minutes is None:
                 return
             now = dt.datetime.now()
-            target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
-            if target <= now:
-                target += dt.timedelta(days=1)
+            target = self._next_off_after(now)
+            if target is None:
+                return
             end = time.time() + (target - now).total_seconds()
-            while time.time() < end and self.auto_hour is not None:
+            while time.time() < end and self.auto_minutes is not None:
                 time.sleep(min(30.0, max(0.0, end - time.time())))
-            if self.auto_hour is None:
+            if self.auto_minutes is None:
                 return
             if self.active:
                 self._set_active(False, unloaded=False, note="auto-off")
                 log.info("gaming-mode: daily auto-off fired")
 
+    def _next_off_after(self, after: "dt.datetime") -> "dt.datetime | None":
+        """First auto-off occurrence (local time) strictly after ``after``;
+        ``None`` when no auto-off is set. Shared by the daily loop and the boot
+        catch-up so both always agree on *which* deadline is next."""
+        minutes = self.auto_minutes
+        if minutes is None:
+            return None
+        target = after.replace(
+            hour=minutes // 60, minute=minutes % 60, second=0, microsecond=0)
+        if target <= after:
+            target += dt.timedelta(days=1)
+        return target
+
     # ---------------- lifecycle ----------------
     def recover_on_load(self) -> None:
         """Run at plugin (re)start: re-arm the auto-off timer and, if gaming mode
         was ON, make sure the model really leaves VRAM (e.g. after a gateway
-        restart that would otherwise re-load it)."""
+        restart that would otherwise re-load it).
+
+        Boot catch-up: if gaming mode was ON and the auto-off deadline that
+        followed the ``on`` has already elapsed (e.g. the PC was off through
+        it), fire the auto-off now instead of waiting a whole more day."""
         try:
-            if self.auto_hour is not None:
+            if self.auto_minutes is not None:
                 self._start_timer()
             if self.active:
+                if self._catchup_auto_off():
+                    return
                 self._set("note", i18n.t("recovered"))
                 self._background(self._ensure_unloaded, "gaming-mode-recovery")
         except Exception:
             log.exception("gaming-mode: recovery failed")
 
+    def _catchup_auto_off(self) -> bool:
+        """If the auto-off scheduled after the ``on`` has already elapsed, turn
+        gaming mode off now. Returns True when it fired. Fail-safe: any doubt
+        leaves the mode untouched."""
+        since = self._get("since")
+        if since is None or self.auto_minutes is None:
+            return False
+        try:
+            sched = self._next_off_after(dt.datetime.fromtimestamp(float(since)))
+        except (OverflowError, OSError, ValueError, TypeError):
+            return False
+        if sched is not None and dt.datetime.now() >= sched:
+            self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
+            log.info("gaming-mode: boot catch-up fired (auto-off already elapsed)")
+            return True
+        return False
+
     # ---------------- adapters (tool / slash command) ----------------
-    def _run(self, cmd: str, hour: int | None = None, disable: bool = False) -> dict:
+    def _run(self, cmd: str, hour: int | None = None, minute: int | None = None,
+             disable: bool = False) -> dict:
         try:
             if cmd == "on":
                 return self.op_on()
@@ -318,7 +398,7 @@ class GamingMode:
             if cmd == "status":
                 return self.op_status()
             if cmd == "auto":
-                return self.op_auto(hour=hour, disable=disable)
+                return self.op_auto(hour=hour, minute=minute, disable=disable)
             return {"success": False, "error": i18n.t("cmd_bad", help=i18n.t("cmd_help"))}
         except Exception as e:
             log.exception("gaming-mode: op %r failed", cmd)
@@ -329,14 +409,23 @@ class GamingMode:
         args = args or {}
         cmd = str(args.get("command") or "status")
         hour = args.get("hour")
+        minute = args.get("minute")
         if hour is not None:
             try:
                 hour = int(hour)
             except (TypeError, ValueError):
                 return json.dumps({"success": False, "error": "hour must be an integer 0-23"})
-        if cmd == "auto" and hour is not None and not 0 <= hour <= 23:
-            return json.dumps({"success": False, "error": "hour must be between 0 and 23"})
-        return json.dumps(self._run(cmd, hour=hour))
+        if minute is not None:
+            try:
+                minute = int(minute)
+            except (TypeError, ValueError):
+                return json.dumps({"success": False, "error": "minute must be an integer 0-59"})
+        if cmd == "auto":
+            if hour is not None and not 0 <= hour <= 23:
+                return json.dumps({"success": False, "error": "hour must be between 0 and 23"})
+            if minute is not None and not 0 <= minute <= 59:
+                return json.dumps({"success": False, "error": "minute must be between 0 and 59"})
+        return json.dumps(self._run(cmd, hour=hour, minute=minute))
 
     def handle_command(self, raw_args: str, **kwargs) -> str:
         """Slash-command handler (``/gaming ...``); no LLM involved, so it works
@@ -351,10 +440,10 @@ class GamingMode:
             if len(parts) >= 2 and parts[1] == "off":
                 res = self._run("auto", disable=True)
             elif len(parts) >= 2:
-                if HOUR_RE.fullmatch(parts[1]) and int(parts[1]) <= 23:
-                    res = self._run("auto", hour=int(parts[1]))
-                else:
+                parsed = self._parse_time_arg(parts[1])
+                if parsed is None:
                     return i18n.t("cmd_bad", help=i18n.t("cmd_help"))
+                res = self._run("auto", hour=parsed[0], minute=parsed[1])
             else:
                 res = self._run("auto")
         else:
