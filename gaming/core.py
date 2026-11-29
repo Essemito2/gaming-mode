@@ -1,0 +1,388 @@
+"""Core controller for gaming-mode.
+
+Deliberately free of Hermes imports: it talks to a small ``state`` interface
+(anything with ``get(key, default)`` / ``set(key, value)``) and to the router
+via :mod:`gaming.server`, so the whole behaviour is unit-testable with a fake
+state and a stub HTTP server. ``register()`` in the plugin package wires in
+Hermes' real objects.
+
+Semantics
+---------
+* ``on``    -> block new model turns immediately (``pre_llm_call`` veto), wait
+               for in-flight work to drain, unload the model(s) so the VRAM is
+               actually freed, and confirm the unload.
+* ``off``   -> unblock. Conversation state lives on disk, so open sessions
+               resume on their next message; the model reloads lazily on the
+               first request (native runtime behaviour).
+* ``status``-> live snapshot (mode, model statuses, memory, auto-off).
+* ``auto``  -> daily auto-off at HH:00 local time, kept in plugin state and
+               re-armed on every gateway start (no systemd/cron dependency).
+
+Work pauses at the *turn* boundary: a running multi-step agent loop finishes
+its current step and is stopped at the next model call with a clear message.
+Nothing is lost; everything resumes after ``off``.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import re
+import threading
+import time
+
+from . import i18n, server, vram
+
+log = logging.getLogger("gaming_mode")
+
+BUSY_POLL_S = 3        # while waiting for in-flight work to drain
+UNLOAD_WAIT_S = 300    # max wait before unloading anyway
+UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
+HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
+
+
+def _human_since(ts) -> str:
+    try:
+        s = max(0, int(time.time() - float(ts)))
+    except (TypeError, ValueError):
+        return "n/a"
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60} min ago"
+    if s < 86400:
+        return f"{s // 3600} h {s % 3600 // 60} min ago"
+    return f"{s // 86400} d ago"
+
+
+class GamingMode:
+    def __init__(self, state, spawn=None, server_info_path=None):
+        """
+        :param state: object with ``get(key, default)`` / ``set(key, value)``
+                      (Hermes' ``ctx.state`` satisfies this; tests use a dict wrapper).
+        :param spawn: optional ``fn(thread_target, name)`` for background work;
+                      defaults to a daemon thread.
+        :param server_info_path: override path of the runtime's ``server.json``
+                      (tests point this at a fixture).
+        """
+        self._st = state
+        self._spawn = spawn
+        self._info_path = server_info_path
+        self._timer_thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    # ---------------- state ----------------
+    def _get(self, key, default=None):
+        return self._st.get(key, default)
+
+    def _set(self, key, value):
+        self._st.set(key, value)
+
+    @property
+    def active(self) -> bool:
+        return bool(self._get("active", False))
+
+    @property
+    def models(self) -> list:
+        return list(self._get("models") or [])
+
+    @property
+    def unloaded(self) -> bool:
+        return bool(self._get("unloaded", False))
+
+    @property
+    def auto_hour(self) -> int | None:
+        v = self._get("auto_hour", None)
+        return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
+
+    def since_str(self) -> str:
+        return _human_since(self._get("since"))
+
+    def _set_active(self, on: bool, **extra) -> None:
+        with self._lock:
+            self._set("active", on)
+            if on:
+                self._set("since", time.time())
+            for k, v in extra.items():
+                self._set(k, v)
+
+    # ---------------- router ----------------
+    def _info(self):
+        return server.server_info(self._info_path)
+
+    # ---------------- operations ----------------
+    def op_on(self) -> dict:
+        if self.active:
+            return {"success": True, "message": i18n.t("on_already", since=self.since_str()),
+                    "state": self._status()}
+        info = self._info()
+        if not info:
+            return {"success": False, "error": i18n.t("on_no_runtime")}
+        try:
+            models = server.list_models(info)
+            ids = [m["id"] for m in models if m.get("id")]
+        except server.RouterError as e:
+            return {"success": False, "error": i18n.t("on_server_error", error=e)}
+        if not ids:
+            return {"success": False, "error": i18n.t("no_models")}
+        loaded_ids = [i for i in ids
+                      if (next((m["status"] for m in models if m.get("id") == i), None) or {}).get("value")
+                      in (*server.RESIDENT, "sleeping")]
+        self._set("models", ids)
+        if loaded_ids:
+            self._set_active(True, unloaded=False, note="")
+            self._background(self._ensure_unloaded, "gaming-mode-unload")
+            message = i18n.t("on_ok", models=", ".join(ids))
+        else:
+            self._set_active(True, unloaded=True, note="")
+            message = i18n.t("on_ok_already_unloaded", models=", ".join(ids))
+        return {"success": True, "message": message, "state": self._status()}
+
+    def op_off(self) -> dict:
+        if not self.active:
+            return {"success": True, "message": i18n.t("off_already")}
+        self._set_active(False, unloaded=False, note="")
+        return {"success": True, "message": i18n.t("off_ok")}
+
+    def op_status(self) -> dict:
+        return {"success": True, "message": i18n.t("status_header"), "state": self._status()}
+
+    def op_auto(self, hour: int | None = None, disable: bool = False) -> dict:
+        if disable:
+            self._set("auto_hour", None)
+            # the timer loop re-checks the hour every cycle and exits on its own
+            return {"success": True, "message": i18n.t("auto_disabled")}
+        if hour is not None:
+            self._set("auto_hour", int(hour))
+            self._start_timer()
+            return {"success": True, "message": i18n.t("auto_set", hour=int(hour))}
+        value = "off" if self.auto_hour is None else f"{self.auto_hour:02d}:00 daily"
+        return {"success": True, "message": i18n.t("auto_status", value=value)}
+
+    def _status(self) -> dict:
+        st = {
+            "active": self.active,
+            "since": self.since_str(),
+            "unloaded": self.unloaded,
+            "models": {},
+            "auto_off": "off" if self.auto_hour is None else f"{self.auto_hour:02d}:00",
+            "note": self._get("note", "") or "",
+        }
+        info = self._info()
+        if not info:
+            st["server"] = {"present": False}
+        else:
+            st["server"] = {"present": True, "pid_alive": server.pid_alive(info["pid"])}
+            try:
+                st["models"] = server.models_by_status(info)
+            except server.RouterError:
+                st["server"]["reachable"] = False
+        st["memory"] = vram.report()
+        return st
+
+    # ---------------- pre_llm_call hook ----------------
+    def hook_pre_llm_call(self, **kw):
+        """Block turns that would reach the local router while gaming mode is ON.
+
+        Only calls whose model matches a model staged on the local router are
+        blocked; other models (e.g. a cloud provider) pass through untouched.
+        Fails open on any internal error: worst case the model reloads, which
+        the user can fix with ``/gaming off`` — never a lockout.
+        """
+        try:
+            if not self.active:
+                return None
+            models = self.models
+            if not models:
+                return None
+            model = str(kw.get("model") or "").strip()
+            if model and model.lower() not in {m.lower() for m in models}:
+                return None
+            return {"action": "block", "message": i18n.t("block")}
+        except Exception:
+            return None
+
+    # ---------------- background work ----------------
+    def _background(self, fn, name: str) -> None:
+        if self._spawn is not None:
+            try:
+                self._spawn(fn, name)
+                return
+            except Exception:
+                log.exception("gaming-mode: custom spawn failed; falling back to a thread")
+        t = threading.Thread(target=fn, name=name, daemon=True)
+        t.start()
+
+    def _ensure_unloaded(self) -> None:
+        """Wait for in-flight work to drain, unload the model(s), verify VRAM freed."""
+        try:
+            deadline = time.time() + UNLOAD_WAIT_S
+            while self.active:
+                info = self._info()
+                if not info or not server.pid_alive(info["pid"]):
+                    break
+                try:
+                    busy = server.is_busy(info, self.models)
+                except Exception:
+                    busy = False
+                if not busy:
+                    break
+                if time.time() > deadline:
+                    break
+                time.sleep(BUSY_POLL_S)
+
+            info = self._info()
+            if not info or not server.pid_alive(info["pid"]):
+                self._set("unloaded", True)
+                self._set("note", "router is no longer running; nothing to unload")
+                return
+            if not self.active:  # user turned gaming mode off while we were waiting
+                return
+
+            ids = self.models
+            failures = []
+            for mid in ids:
+                try:
+                    server.unload(info, mid)
+                except server.RouterError as e:
+                    failures.append(f"{mid}: {e}")
+
+            confirmed = True
+            end = time.time() + UNLOAD_VERIFY_S
+            while time.time() < end:
+                try:
+                    statuses = server.models_by_status(info)
+                    if all(statuses.get(i) not in (*server.RESIDENT, "sleeping") for i in ids):
+                        break
+                except server.RouterError:
+                    break  # router gone == freed
+                time.sleep(2)
+            else:
+                confirmed = False
+
+            self._set("unloaded", confirmed and not failures)
+            if failures or not confirmed:
+                self._set("note", "; ".join(failures)
+                          if failures else f"unload not confirmed within {UNLOAD_VERIFY_S}s")
+        except Exception as e:
+            log.exception("gaming-mode: ensure_unloaded failed")
+            self._set("note", f"unload problem: {e}")
+
+    # ---------------- daily auto-off ----------------
+    def _start_timer(self) -> None:
+        if self._timer_thread is not None and self._timer_thread.is_alive():
+            return
+        self._timer_thread = threading.Thread(
+            target=self._auto_off_loop, name="gaming-mode-autooff", daemon=True)
+        self._timer_thread.start()
+
+    def _auto_off_loop(self) -> None:
+        while True:
+            hour = self.auto_hour
+            if hour is None:
+                return
+            now = dt.datetime.now()
+            target = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+            if target <= now:
+                target += dt.timedelta(days=1)
+            end = time.time() + (target - now).total_seconds()
+            while time.time() < end and self.auto_hour is not None:
+                time.sleep(min(30.0, max(0.0, end - time.time())))
+            if self.auto_hour is None:
+                return
+            if self.active:
+                self._set_active(False, unloaded=False, note="auto-off")
+                log.info("gaming-mode: daily auto-off fired")
+
+    # ---------------- lifecycle ----------------
+    def recover_on_load(self) -> None:
+        """Run at plugin (re)start: re-arm the auto-off timer and, if gaming mode
+        was ON, make sure the model really leaves VRAM (e.g. after a gateway
+        restart that would otherwise re-load it)."""
+        try:
+            if self.auto_hour is not None:
+                self._start_timer()
+            if self.active:
+                self._set("note", i18n.t("recovered"))
+                self._background(self._ensure_unloaded, "gaming-mode-recovery")
+        except Exception:
+            log.exception("gaming-mode: recovery failed")
+
+    # ---------------- adapters (tool / slash command) ----------------
+    def _run(self, cmd: str, hour: int | None = None, disable: bool = False) -> dict:
+        try:
+            if cmd == "on":
+                return self.op_on()
+            if cmd == "off":
+                return self.op_off()
+            if cmd == "status":
+                return self.op_status()
+            if cmd == "auto":
+                return self.op_auto(hour=hour, disable=disable)
+            return {"success": False, "error": i18n.t("cmd_bad", help=i18n.t("cmd_help"))}
+        except Exception as e:
+            log.exception("gaming-mode: op %r failed", cmd)
+            return {"success": False, "error": f"internal error: {e}"}
+
+    def handle_tool(self, args: dict, **kwargs) -> str:
+        """Agent-facing tool handler; returns a JSON string."""
+        args = args or {}
+        cmd = str(args.get("command") or "status")
+        hour = args.get("hour")
+        if hour is not None:
+            try:
+                hour = int(hour)
+            except (TypeError, ValueError):
+                return json.dumps({"success": False, "error": "hour must be an integer 0-23"})
+        if cmd == "auto" and hour is not None and not 0 <= hour <= 23:
+            return json.dumps({"success": False, "error": "hour must be between 0 and 23"})
+        return json.dumps(self._run(cmd, hour=hour))
+
+    def handle_command(self, raw_args: str, **kwargs) -> str:
+        """Slash-command handler (``/gaming ...``); no LLM involved, so it works
+        even while gaming mode is blocking every model turn."""
+        parts = (raw_args or "").strip().split()
+        if not parts or parts[0].lower() in ("help", "?"):
+            return i18n.t("cmd_help")
+        cmd = parts[0].lower()
+        if cmd in ("on", "off", "status"):
+            res = self._run(cmd)
+        elif cmd == "auto":
+            if len(parts) >= 2 and parts[1] == "off":
+                res = self._run("auto", disable=True)
+            elif len(parts) >= 2:
+                if HOUR_RE.fullmatch(parts[1]) and int(parts[1]) <= 23:
+                    res = self._run("auto", hour=int(parts[1]))
+                else:
+                    return i18n.t("cmd_bad", help=i18n.t("cmd_help"))
+            else:
+                res = self._run("auto")
+        else:
+            return i18n.t("cmd_bad", help=i18n.t("cmd_help"))
+        return self._command_text(res)
+
+    def _command_text(self, res: dict) -> str:
+        if not res.get("success"):
+            return "\u2717 " + res.get("error", "failed")
+        lines = [res["message"]]
+        if res.get("state"):
+            lines.append(self._format_status(res["state"]))
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_status(st: dict) -> str:
+        models = ", ".join(f"{m} ({s})" for m, s in (st.get("models") or {}).items()) or "n/a"
+        mem = st.get("memory") or {}
+        bits = []
+        gpu, ram = mem.get("gpu"), mem.get("ram")
+        if gpu:
+            bits.append(f"GPU {gpu['used_mb']}/{gpu['total_mb']} MB ({gpu.get('name')})")
+        if ram:
+            bits.append(f"RAM available {ram['available']} of {ram['total']}")
+        server = st.get("server") or {}
+        srv = "server down" if not server.get("present") else (
+            "server ok" if server.get("pid_alive") else "server pid gone")
+        return (f"mode: {'ON' if st['active'] else 'off'} | unloaded: {st['unloaded']} | "
+                f"since: {st['since']} | auto-off: {st['auto_off']} | {srv} | "
+                f"models: {models} | " + (", ".join(bits) if bits else "memory: n/a")
+                + (f" | note: {st['note']}" if st.get("note") else ""))

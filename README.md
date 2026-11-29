@@ -1,0 +1,105 @@
+# gaming-mode (Hermes plugin)
+
+Pause local [llama.cpp](https://github.com/ggml-org/llama.cpp) inference to free VRAM
+for gaming — from anywhere you can talk to Hermes (CLI, Telegram, Web UI, TUI).
+
+`/gaming on` blocks new model turns, waits for in-flight work to drain, unloads the
+model so the VRAM is actually freed, and confirms it. `/gaming off` resumes: open
+sessions continue where they left off (conversation state is on disk) and the model
+reloads lazily on the first request — native runtime behaviour, no restart.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; the model unloads after in-flight work finishes. |
+| `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. |
+| `/gaming status` | Live snapshot: mode, per-model status, GPU/RAM usage, auto-off schedule. |
+| `/gaming auto 5` | Daily auto-off at 05:00 local time (like the `hermes-gaming` tray timer). |
+| `/gaming auto` | Show the current auto-off schedule. |
+| `/gaming auto off` | Disable auto-off. |
+
+The same operations are available to the agent as a `gaming` tool
+(`{"command": "on"|"off"|"status"|"auto", "hour": 0-23}`), so it can react to
+"pausa il modello, vado a giocare" without any slash command.
+
+## What happens to running work
+
+Work pauses at the **turn boundary**: a multi-step agent loop finishes its current
+step and is stopped at the next model call with a clear message:
+
+> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn was not
+> processed. In-flight work was paused and VRAM is being freed. When you are done
+> gaming, send `/gaming off` to resume.
+
+Nothing is lost: conversation state lives on disk, and after `/gaming off` every
+open session picks up on its next message. The model is reloaded automatically by
+the runtime supervisor on the first request (same lazy path as the tray's auto-off).
+
+## How it works
+
+- A `pre_llm_call` hook vetoes calls that target a model staged on the local
+  llama.cpp router while gaming mode is ON. Calls for other models (e.g. a cloud
+  provider) pass through untouched.
+- Unloading uses the router's own HTTP API (`POST /models/unload`) — the same
+  mechanism Hermes' local-runtime supervisor uses — with a busy probe
+  (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
+- State (`active`, model list, `unloaded`, auto-off hour) is stored in the
+  plugin's persistent state (`ctx.state`), so a gateway restart re-arms
+  everything: if gaming mode was ON, the model is unloaded again at startup.
+
+## Requirements
+
+- Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
+  exist under your profile's `runtimes/llamacpp/`).
+- Multi-GPU and Windows are supported via the same router API; GPU memory
+  counters in `status` probe `nvidia-smi` / `rocm-smi` / `/sys/class/drm`
+  best-effort (on integrated GPUs it reports system RAM instead).
+
+## Install
+
+```bash
+hermes plugins install https://github.com/Essemito2/gaming-mode
+hermes gateway restart   # or `hermes restart` in the CLI
+```
+
+Verify with `/gaming status` (works with the plugin enabled even while OFF —
+it's a plain command, no model turn involved).
+
+## Develop
+
+```bash
+python3 -m unittest discover -s tests -v
+hermes plugins validate .
+hermes plugins install .            # local install for testing
+```
+
+The core (`gaming/core.py`) has zero Hermes imports: it is tested with a stub
+router and a dict-backed state.
+
+## Language (i18n)
+
+All user-facing strings live in `gaming/i18n.py` (English base, by design).
+When we adapt the plugin to the languages Hermes supports, two paths are
+available without touching the core:
+
+1. **JSON catalogs** (like `hermes-gaming-tray`): add a loader in `i18n.py`
+   that merges a `translations/<lang>.json` over the base dict — adding a
+   language is one file.
+2. **Hermes locale packs** (native): declare `provides_locales` in
+   `plugin.yaml` and ship `locales/<id>.yaml`; the loader registers them with
+   CLI/gateway/TUI/desktop without Python.
+
+## Relationship to hermes-gaming-tray
+
+This plugin is the *agent-side* companion of the `hermes-gaming-tray` KDE
+plasmoid. The tray gives you the desktop UX (double-click icon, settings,
+notifications); the plugin gives you the same workflow from chat and to the
+agent itself. They can coexist (the tray keeps its own state), or you can run
+the tray only as the status/notify surface and drive everything from chat.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Derived conceptually from `hermes-gaming-tray`
+(itself derived from Scriptinator, © tubbadu, GPL-3.0-or-later); no code was
+copied from the GPL project, only the workflow.

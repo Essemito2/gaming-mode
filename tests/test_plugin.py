@@ -1,0 +1,288 @@
+"""Unit tests for gaming-mode. Run with:  python -m unittest discover -s tests -v
+
+Uses a stub llama.cpp router (real HTTP server, in-process) and a dict-backed
+state, so the whole plugin logic is exercised without any Hermes import.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from gaming import core, server  # noqa: E402
+
+
+class FakeRouter(BaseHTTPRequestHandler):
+    """Stand-in for the llama.cpp router: one model, loadable/unloadable/busy."""
+
+    loaded = True
+    busy = False
+    unload_calls = 0
+
+    def log_message(self, *args):  # silence
+        pass
+
+    def _send(self, code, payload, ctype="application/json"):
+        if isinstance(payload, (bytes, bytearray)):
+            body = bytes(payload)
+        elif isinstance(payload, str):
+            body = payload.encode()
+        else:
+            body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/models":
+            st = "loaded" if FakeRouter.loaded else "unloaded"
+            self._send(200, {"data": [{"id": "TestModel-7B", "status": {"value": st}}]})
+        elif p == "/slots":
+            if not FakeRouter.loaded:
+                self._send(400, {"error": "model is not loaded"})
+                return
+            self._send(200, {"data": [{"is_processing": FakeRouter.busy}]})
+        elif p == "/metrics":
+            val = 1.0 if FakeRouter.busy else 0.0
+            self._send(200, f"llamacpp:requests_processing {val}\n", "text/plain")
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path == "/models/unload" and body.get("model") == "TestModel-7B":
+            FakeRouter.loaded = False
+            FakeRouter.unload_calls += 1
+            self._send(200, {"status": "unloading"})
+        else:
+            self._send(400, {"error": "bad request"})
+
+
+class FakeState:
+    def __init__(self):
+        self.d = {}
+
+    def get(self, key, default=None):
+        return self.d.get(key, default)
+
+    def set(self, key, value):
+        self.d[key] = value
+
+
+def _write_server_json(tmp: Path, base_url: str) -> Path:
+    (tmp / "runtimes" / "llamacpp").mkdir(parents=True, exist_ok=True)
+    p = tmp / "runtimes" / "llamacpp" / "server.json"
+    p.write_text(json.dumps({
+        "base_url": base_url, "api_key": "***", "pid": os.getpid(),
+    }))
+    return p
+
+
+class PluginBase(unittest.TestCase):
+    def setUp(self):
+        FakeRouter.loaded = True
+        FakeRouter.busy = False
+        FakeRouter.unload_calls = 0
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
+        self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._t.start()
+        self.port = self._httpd.server_address[1]
+        self.json_path = _write_server_json(self.tmp, f"http://127.0.0.1:{self.port}/v1")
+        self.gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path)
+
+    def tearDown(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._tmp.cleanup()
+
+    def wait_for(self, pred, timeout=15.0, step=0.1):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred():
+                return True
+            time.sleep(step)
+        return False
+
+
+class TestGamingMode(PluginBase):
+
+    def test_no_runtime(self):
+        gm = core.GamingMode(state=FakeState(),
+                             server_info_path=self.tmp / "missing" / "server.json")
+        res = gm.op_on()
+        self.assertFalse(res["success"])
+        self.assertIn("No local model runtime", res["error"])
+        self.assertFalse(gm.active)
+
+    def test_server_down(self):
+        dead = _write_server_json(self.tmp, "http://127.0.0.1:1/v1")
+        gm = core.GamingMode(state=FakeState(), server_info_path=dead)
+        res = gm.op_on()
+        self.assertFalse(res["success"])
+        self.assertIn("not reachable", res["error"])
+        self.assertFalse(gm.active)
+
+    def test_on_unloads_and_blocks(self):
+        # inline spawn: the unload runs synchronously in this test thread
+        def inline(fn, name):
+            fn()
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path, spawn=inline)
+        res = gm.op_on()
+        self.assertTrue(res["success"])
+        self.assertTrue(gm.active)
+        self.assertEqual(FakeRouter.unload_calls, 1)
+        self.assertFalse(FakeRouter.loaded)
+        self.assertTrue(gm.unloaded)
+        # hook blocks the local model...
+        blocked = gm.hook_pre_llm_call(model="TestModel-7B")
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked["action"], "block")
+        self.assertIn("Gaming mode is active", blocked["message"])
+        # ...but lets other (e.g. cloud) models through
+        self.assertIsNone(gm.hook_pre_llm_call(model="some-cloud-model"))
+        # off resumes
+        res2 = gm.op_off()
+        self.assertTrue(res2["success"])
+        self.assertFalse(gm.active)
+        self.assertIsNone(gm.hook_pre_llm_call(model="TestModel-7B"))
+
+    def test_on_already(self):
+        def inline(fn, name):
+            fn()
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path, spawn=inline)
+        gm.op_on()
+        res = gm.op_on()
+        self.assertTrue(res["success"])
+        self.assertIn("already ON", res["message"])
+
+    def test_busy_drains_then_unloads(self):
+        FakeRouter.busy = True
+        gm = self.gm  # real daemon-thread spawn
+        res = gm.op_on()
+        self.assertTrue(res["success"])
+        # blocked immediately, even while work is draining
+        self.assertIsNotNone(gm.hook_pre_llm_call(model="TestModel-7B"))
+        # work finishes after a moment -> unload proceeds on its own
+        threading.Timer(0.6, lambda: setattr(FakeRouter, "busy", False)).start()
+        self.assertTrue(self.wait_for(lambda: gm.unloaded), "model was never unloaded")
+        self.assertEqual(FakeRouter.unload_calls, 1)
+        FakeRouter.busy = False
+
+    def test_hook_fails_open_when_no_models(self):
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path)
+        gm._set("active", True)
+        gm._set("models", [])
+        self.assertIsNone(gm.hook_pre_llm_call(model="whatever"))
+
+    def test_off_already_off(self):
+        res = self.gm.op_off()
+        self.assertTrue(res["success"])
+        self.assertIn("already OFF", res["message"])
+
+    def test_status_shape(self):
+        res = self.gm.op_status()
+        self.assertTrue(res["success"])
+        st = res["state"]
+        for key in ("active", "since", "unloaded", "models", "auto_off", "note", "memory"):
+            self.assertIn(key, st)
+        self.assertIn("TestModel-7B", st["models"])
+        self.assertEqual(st["models"]["TestModel-7B"], "loaded")
+        self.assertFalse(st["active"])
+        self.assertIn("ram", st["memory"])
+
+    def test_auto(self):
+        gm = self.gm
+        res = gm.op_auto()
+        self.assertIn("off", res["message"])
+        res = gm.op_auto(hour=5)
+        self.assertTrue(res["success"])
+        self.assertEqual(gm.auto_hour, 5)
+        self.assertIn("05:00", res["message"])
+        res = gm.op_auto(disable=True)
+        self.assertTrue(res["success"])
+        self.assertIsNone(gm.auto_hour)
+
+    def test_pid_alive(self):
+        self.assertTrue(server.pid_alive(os.getpid()))
+        self.assertFalse(server.pid_alive(0))
+
+    def test_pid_alive_huge(self):
+        # a definitely-dead pid: 4194304-ish pids don't exist on typical kernels
+        self.assertFalse(server.pid_alive(4194000 + 999))
+
+
+class TestCommandAdapter(PluginBase):
+
+    def test_command_on(self):
+        def inline(fn, name):
+            fn()
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path, spawn=inline)
+        out = gm.handle_command("on")
+        self.assertIn("Gaming mode ON", out)
+        self.assertIn("mode: ON", out)
+        self.assertIn("TestModel-7B (unloaded)", out)
+
+    def test_command_status(self):
+        out = self.gm.handle_command("status")
+        self.assertIn("Gaming mode status", out)
+        self.assertIn("mode: off", out)
+
+    def test_command_auto_hour(self):
+        out = self.gm.handle_command("auto 7")
+        self.assertIn("07:00", out)
+        self.assertEqual(self.gm.auto_hour, 7)
+        out = self.gm.handle_command("auto off")
+        self.assertIn("disabled", out)
+        self.assertIsNone(self.gm.auto_hour)
+
+    def test_command_bad(self):
+        out = self.gm.handle_command("bogus")
+        self.assertIn("Usage:", out)
+        out = self.gm.handle_command("")
+        self.assertIn("Usage:", out)
+        out = self.gm.handle_command("auto 25")
+        self.assertIn("Usage:", out)
+
+    def test_command_error(self):
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.tmp / "nope")
+        out = gm.handle_command("on")
+        self.assertTrue(out.startswith("\u2717"))
+        self.assertIn("No local model runtime", out)
+
+
+class TestToolAdapter(PluginBase):
+
+    def test_tool_json(self):
+        out = self.gm.handle_tool({"command": "status"})
+        data = json.loads(out)
+        self.assertTrue(data["success"])
+        self.assertIn("state", data)
+
+    def test_tool_bad_hour(self):
+        data = json.loads(self.gm.handle_tool({"command": "auto", "hour": 25}))
+        self.assertFalse(data["success"])
+        data = json.loads(self.gm.handle_tool({"command": "auto", "hour": "seven"}))
+        self.assertFalse(data["success"])
+
+    def test_tool_off(self):
+        data = json.loads(self.gm.handle_tool({"command": "off"}))
+        self.assertTrue(data["success"])
+        self.assertIn("already OFF", data["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
