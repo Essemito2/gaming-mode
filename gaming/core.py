@@ -27,10 +27,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import os
 import re
-import shutil
-import subprocess
 import threading
 import time
 
@@ -43,37 +40,6 @@ UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")  # HH:MM (validated numerically below)
-
-# Best-effort desktop notification (notify-send), with the same session-bus env
-# the linux-notify plugin uses, so it works from the gateway's systemd user
-# context as well. Never raises: a notification must not break the auto-off.
-_NOTIFY_SEND = shutil.which("notify-send") or "/usr/bin/notify-send"
-
-
-def _desktop_env() -> dict:
-    env = dict(os.environ)
-    try:
-        uid = os.getuid()
-    except AttributeError:  # pragma: no cover - non-POSIX
-        uid = 1000
-    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
-    return env
-
-
-def _notify(title: str, body: str) -> None:
-    def _run() -> None:
-        try:
-            subprocess.run(
-                [_NOTIFY_SEND, title, body],
-                env=_desktop_env(),
-                capture_output=True, text=True, timeout=10,
-            )
-        except Exception as exc:  # noqa: BLE001 - never break the auto-off
-            log.warning("gaming-mode: notify-send failed: %s", exc)
-
-    threading.Thread(target=_run, name="gaming-mode-notify", daemon=True).start()
-
 
 def _human_since(ts) -> str:
     try:
@@ -372,8 +338,6 @@ class GamingMode:
             now = dt.datetime.now()
             if now >= target:
                 self._set_active(False, unloaded=False, note="auto-off")
-                _notify("Gaming mode",
-                        i18n.t("auto_off_fired", time=self._fmt_mm(self.auto_minutes)))
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
                 continue
@@ -448,8 +412,6 @@ class GamingMode:
             return False
         if sched is not None and dt.datetime.now() >= sched:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
-            _notify("Gaming mode",
-                    i18n.t("auto_off_fired", time=self._fmt_mm(self.auto_minutes)))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
             return True
         return False
