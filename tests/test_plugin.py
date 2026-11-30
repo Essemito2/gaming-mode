@@ -255,6 +255,33 @@ class TestGamingMode(PluginBase):
         gm.op_auto(disable=True)
         self.assertIsNone(gm._next_off_after(dt.datetime(2026, 11, 29, 4, 0)))
 
+    def test_session_deadline_derives_from_since(self):
+        # The fix: the deadline follows the ON time (``since``), not the drifting
+        # ``now``. ON before the hour -> fires TODAY; ON after -> TOMORROW.
+        import datetime as dt
+        gm = self.gm
+        gm.op_auto(hour=12, minute=15)
+        gm._set("since", dt.datetime(2026, 11, 29, 12, 11).timestamp())
+        self.assertEqual(gm._session_deadline(), dt.datetime(2026, 11, 29, 12, 15))
+        gm._set("since", dt.datetime(2026, 11, 29, 12, 20).timestamp())
+        self.assertEqual(gm._session_deadline(), dt.datetime(2026, 11, 30, 12, 15))
+
+    def test_loop_fires_when_session_deadline_elapsed(self):
+        # End-to-end: the session deadline (today HH:MM, derived from a ``since``
+        # in the past) is already in the past, so the armed loop must fire on its
+        # own without waiting for the next minute boundary (idempotent).
+        import datetime as dt
+        now = dt.datetime.now()
+        gm = self.gm  # real daemon-thread spawn
+        gm.op_auto(hour=now.hour, minute=now.minute)
+        gm._set("active", True)
+        gm._set("since", time.time() - 3600)  # turned on 1h ago
+        gm._start_timer()
+        self.assertTrue(
+            self.wait_for(lambda: not gm.active, timeout=20),
+            "auto-off did not fire when the session deadline had elapsed")
+        self.assertEqual(gm._get("note"), "auto-off")
+
     def test_pid_alive(self):
         self.assertTrue(server.pid_alive(os.getpid()))
         self.assertFalse(server.pid_alive(0))

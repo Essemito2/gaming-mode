@@ -69,6 +69,7 @@ _M = {
     "auto_status": "Auto-off: {value}.",
     "auto_bad_time": "Invalid auto-off time: use HH:MM (hour 0-23, minute 0-59), e.g. 05:30.",
     "auto_off_catchup": "Gaming mode was ON but its auto-off time had already passed, so it was turned off automatically.",
+    "auto_off_fired": "Gaming mode turned off automatically (auto-off {time}). The model reloads on the first request.",
     "status_header": "Gaming mode status",
     "cmd_help": "Usage: /gaming on | off | status | auto [HH[:MM]] | auto off",
     "cmd_bad": "Unrecognized command. {help}",

@@ -27,7 +27,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 
@@ -40,6 +43,36 @@ UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")  # HH:MM (validated numerically below)
+
+# Best-effort desktop notification (notify-send), with the same session-bus env
+# the linux-notify plugin uses, so it works from the gateway's systemd user
+# context as well. Never raises: a notification must not break the auto-off.
+_NOTIFY_SEND = shutil.which("notify-send") or "/usr/bin/notify-send"
+
+
+def _desktop_env() -> dict:
+    env = dict(os.environ)
+    try:
+        uid = os.getuid()
+    except AttributeError:  # pragma: no cover - non-POSIX
+        uid = 1000
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    return env
+
+
+def _notify(title: str, body: str) -> None:
+    def _run() -> None:
+        try:
+            subprocess.run(
+                [_NOTIFY_SEND, title, body],
+                env=_desktop_env(),
+                capture_output=True, text=True, timeout=10,
+            )
+        except Exception as exc:  # noqa: BLE001 - never break the auto-off
+            log.warning("gaming-mode: notify-send failed: %s", exc)
+
+    threading.Thread(target=_run, name="gaming-mode-notify", daemon=True).start()
 
 
 def _human_since(ts) -> str:
@@ -319,23 +352,51 @@ class GamingMode:
         self._timer_thread = threading.Thread(
             target=self._auto_off_loop, name="gaming-mode-autooff", daemon=True)
         self._timer_thread.start()
+        log.info("gaming-mode: auto-off timer armed (schedule %s)",
+                 "off" if self.auto_minutes is None else self._fmt_mm(self.auto_minutes))
 
     def _auto_off_loop(self) -> None:
+        # Idempotent: while the mode is ON the deadline is derived from ``since``
+        # (when it was turned ON), never from the drifting ``now`` — so a sleep/
+        # wake, a clock slip or a restart can never skip the tick. If the deadline
+        # is already in the past when we wake, we fire immediately.
         while True:
             if self.auto_minutes is None:
                 return
-            now = dt.datetime.now()
-            target = self._next_off_after(now)
+            if not self.active:
+                time.sleep(15)  # wait until (re)turned on
+                continue
+            target = self._session_deadline()
             if target is None:
                 return
-            end = time.time() + (target - now).total_seconds()
-            while time.time() < end and self.auto_minutes is not None:
-                time.sleep(min(30.0, max(0.0, end - time.time())))
-            if self.auto_minutes is None:
-                return
-            if self.active:
+            now = dt.datetime.now()
+            if now >= target:
                 self._set_active(False, unloaded=False, note="auto-off")
-                log.info("gaming-mode: daily auto-off fired")
+                _notify("Gaming mode",
+                        i18n.t("auto_off_fired", time=self._fmt_mm(self.auto_minutes)))
+                log.warning("gaming-mode: daily auto-off fired (deadline %s)",
+                            target.strftime("%H:%M"))
+                continue
+            end = time.time() + (target - now).total_seconds()
+            while time.time() < end and self.auto_minutes is not None and self.active:
+                time.sleep(min(30.0, max(0.0, end - time.time())))
+            # re-loop: still active and past the deadline -> the next iteration fires.
+
+    def _session_deadline(self) -> "dt.datetime | None":
+        """First auto-off strictly after the mode was turned ON (``since``); falls
+        back to ``now`` when there is no ``since``. ``None`` when no auto-off is
+        set. Derived from ``since`` (not ``now``) so the deadline is stable for the
+        whole ON session and the loop can re-check it idempotently."""
+        minutes = self.auto_minutes
+        if minutes is None:
+            return None
+        since = self._get("since")
+        try:
+            after = (dt.datetime.fromtimestamp(float(since))
+                     if since is not None else dt.datetime.now())
+        except (OverflowError, OSError, ValueError, TypeError):
+            after = dt.datetime.now()
+        return self._next_off_after(after)
 
     def _next_off_after(self, after: "dt.datetime") -> "dt.datetime | None":
         """First auto-off occurrence (local time) strictly after ``after``;
@@ -358,13 +419,17 @@ class GamingMode:
 
         Boot catch-up: if gaming mode was ON and the auto-off deadline that
         followed the ``on`` has already elapsed (e.g. the PC was off through
-        it), fire the auto-off now instead of waiting a whole more day."""
+        it), fire the auto-off now instead of waiting a whole more day. The
+        catch-up runs *before* the timer is armed so it always wins the race and
+        sets its own note; the armed loop then idles until the mode is on again."""
         try:
+            if self.active:
+                if self._catchup_auto_off():
+                    self._start_timer()  # re-arm for future sessions; idles now
+                    return
             if self.auto_minutes is not None:
                 self._start_timer()
             if self.active:
-                if self._catchup_auto_off():
-                    return
                 self._set("note", i18n.t("recovered"))
                 self._background(self._ensure_unloaded, "gaming-mode-recovery")
         except Exception:
@@ -383,7 +448,9 @@ class GamingMode:
             return False
         if sched is not None and dt.datetime.now() >= sched:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
-            log.info("gaming-mode: boot catch-up fired (auto-off already elapsed)")
+            _notify("Gaming mode",
+                    i18n.t("auto_off_fired", time=self._fmt_mm(self.auto_minutes)))
+            log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
             return True
         return False
 
