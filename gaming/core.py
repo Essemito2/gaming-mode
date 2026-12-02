@@ -35,6 +35,13 @@ from . import i18n, server, vram
 
 log = logging.getLogger("gaming_mode")
 
+# v0.1.4: after an auto-off, the status command is injected into the chat that
+# sent /gaming on (slash dispatch: no LLM turn, no model load). Timing knobs.
+NOTIFY_STATUS_CMD = "/gaming status"
+NOTIFY_TIMER_WAIT_S = 1.0     # timer path: short settle after the fire
+NOTIFY_BOOT_WAIT_S = 10.0     # boot catch-up: wait for inbound gateway readiness
+NOTIFY_RETRY_WAIT_S = 15.0    # one retry after a rejection (readiness races)
+
 BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
@@ -56,7 +63,7 @@ def _human_since(ts) -> str:
 
 
 class GamingMode:
-    def __init__(self, state, spawn=None, server_info_path=None):
+    def __init__(self, state, spawn=None, server_info_path=None, ctx=None):
         """
         :param state: object with ``get(key, default)`` / ``set(key, value)``
                       (Hermes' ``ctx.state`` satisfies this; tests use a dict wrapper).
@@ -64,10 +71,15 @@ class GamingMode:
                       defaults to a daemon thread.
         :param server_info_path: override path of the runtime's ``server.json``
                       (tests point this at a fixture).
+        :param ctx: the plugin context from ``register()``; lets background
+                      threads (auto-off timer, boot catch-up) inject the status
+                      command into the chat that sent ``/gaming on`` (v0.1.4).
+                      ``None`` in standalone/test use.
         """
         self._st = state
         self._spawn = spawn
         self._info_path = server_info_path
+        self._ctx = ctx
         self._timer_thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
@@ -89,6 +101,13 @@ class GamingMode:
     @property
     def unloaded(self) -> bool:
         return bool(self._get("unloaded", False))
+
+    @property
+    def notify_session_key(self) -> str | None:
+        """Session key of the chat that sent ``/gaming on`` (v0.1.4): the
+        auto-off notification target, or ``None`` when nothing is recorded."""
+        v = self._get("notify_session_key", None)
+        return v if isinstance(v, str) and v.strip() else None
 
     @property
     def auto_minutes(self) -> int | None:
@@ -340,6 +359,7 @@ class GamingMode:
                 self._set_active(False, unloaded=False, note="auto-off")
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
+                self._notify_auto_off("timer")
                 continue
             end = time.time() + (target - now).total_seconds()
             while time.time() < end and self.auto_minutes is not None and self.active:
@@ -413,8 +433,63 @@ class GamingMode:
         if sched is not None and dt.datetime.now() >= sched:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
+            self._notify_auto_off("catchup")
             return True
         return False
+
+    # ---------------- auto-off notification (v0.1.4) ----------------
+    def _record_notify_target(self, kwargs: dict) -> None:
+        """Persist the session that sent ``/gaming on`` as the auto-off
+        notification target. The dispatch passes the same context kwargs on
+        every surface (Telegram, Web UI, TUI); a missing key is a no-op."""
+        key = kwargs.get("session_key") if isinstance(kwargs, dict) else None
+        if not isinstance(key, str) or not key.strip():
+            return
+        self._set("notify_session_key", key)
+        plat = kwargs.get("platform")
+        if plat:
+            self._set("notify_platform", str(plat))
+        log.info("gaming-mode: auto-off notification target -> platform %s", plat or "?")
+
+    def _notify_auto_off(self, source: str) -> None:
+        """After an auto-off, inject the status command into the chat that sent
+        ``/gaming on``. It is a slash dispatch: no LLM turn, no model load, on
+        whatever surface the chat lives on. Never fatal: no registered target
+        or a rejected injection is logged, not raised."""
+        key = self.notify_session_key
+        if not key or self._ctx is None:
+            log.info("gaming-mode: auto-off (%s): no chat notification "
+                     "(no target registered or no host)", source)
+            return
+        plat = self._get("notify_platform") or "?"
+        # The boot catch-up fires at plugin load, before inbound is ready: give
+        # the gateway a moment. The timer path fires in a live gateway: settle
+        # only briefly.
+        wait_s = NOTIFY_BOOT_WAIT_S if source == "catchup" else NOTIFY_TIMER_WAIT_S
+
+        def _deliver():
+            if wait_s:
+                time.sleep(wait_s)
+            for attempt in (1, 2):
+                try:
+                    ok = bool(self._ctx.inject_message(
+                        NOTIFY_STATUS_CMD, **{"session_key": key}))
+                except Exception:
+                    log.exception("gaming-mode: auto-off (%s) notification "
+                                  "attempt %d crashed", source, attempt)
+                    ok = False
+                if ok:
+                    log.info("gaming-mode: auto-off (%s) status posted "
+                             "(platform %s, session %s)", source, plat, key)
+                    return
+                log.warning("gaming-mode: auto-off (%s) notification attempt %d "
+                            "rejected (platform %s, session %s)",
+                            source, attempt, plat, key)
+                if attempt == 1:
+                    time.sleep(NOTIFY_RETRY_WAIT_S)
+            log.warning("gaming-mode: auto-off (%s) notification gave up", source)
+
+        self._background(_deliver, f"gaming-mode-notify-{source}")
 
     # ---------------- adapters (tool / slash command) ----------------
     def _run(self, cmd: str, hour: int | None = None, minute: int | None = None,
@@ -465,6 +540,9 @@ class GamingMode:
         cmd = parts[0].lower()
         if cmd in ("on", "off", "status"):
             res = self._run(cmd)
+            if cmd == "on" and res.get("success"):
+                # v0.1.4: remember this chat as the auto-off notification target
+                self._record_notify_target(kwargs)
         elif cmd == "auto":
             if len(parts) >= 2 and parts[1] == "off":
                 res = self._run("auto", disable=True)

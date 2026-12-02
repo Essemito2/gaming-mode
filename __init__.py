@@ -60,7 +60,9 @@ _SCHEMA = {
 
 def register(ctx):
     """Plugin entry point (Hermes calls this once at load)."""
-    core = GamingMode(state=ctx.state)
+    # ctx is kept on the core so the auto-off timer / boot catch-up can inject
+    # the status command into the chat that sent /gaming on (v0.1.4).
+    core = GamingMode(state=ctx.state, ctx=ctx)
 
     ctx.register_tool(
         name="gaming",

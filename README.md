@@ -53,6 +53,13 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
 - **Boot catch-up:** if gaming mode was ON and the auto-off that followed the
   `on` has already elapsed (e.g. the PC was off through it), it fires on the
   first gateway start instead of waiting another whole day.
+- **Auto-off notification:** when the auto-off fires (timer tick *or* boot
+  catch-up), the status command is injected into the chat that sent
+  `/gaming on` — on whatever surface it lives on (Telegram, Web UI, TUI). It is
+  a plain slash dispatch: no LLM turn, no model load. Requires
+  `plugins.entries.gaming-mode.allow_gateway_injection: true` in
+  `~/.hermes/config.yaml`; without a registered chat, or if the injection is
+  rejected, the off still happens and the event is only logged.
 
 ## Requirements
 

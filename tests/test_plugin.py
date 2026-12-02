@@ -471,5 +471,120 @@ class TestI18n(unittest.TestCase):
             self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
 
 
+class TestAutoOffNotify(PluginBase):
+    """v0.1.4: the chat that sent /gaming on gets the status command when the
+    auto-off fires (timer tick or boot catch-up)."""
+
+    class FakeCtx:
+        def __init__(self, ok=True):
+            self.ok = ok
+            self.calls = []
+
+        def inject_message(self, content, role="user", **kw):
+            self.calls.append((content, dict(kw)))
+            return self.ok
+
+    def _gm(self, ctx=None, server_json=None):
+        # live stub router by default so that `on` really succeeds
+        gm = core.GamingMode(state=FakeState(),
+                             server_info_path=server_json or self.json_path,
+                             spawn=lambda fn, name: fn(), ctx=ctx)
+        return gm
+
+    def test_on_records_notify_target(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm.handle_command("on", session_key="telegram:dm:123", platform="telegram")
+        self.assertEqual(gm.notify_session_key, "telegram:dm:123")
+        self.assertEqual(gm._get("notify_platform"), "telegram")
+
+    def test_on_without_session_key_is_a_noop(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm.handle_command("on")
+        self.assertIsNone(gm.notify_session_key)
+
+    def test_reon_updates_target(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
+        gm.handle_command("on", session_key="api_server:web42", platform="api_server")
+        self.assertEqual(gm.notify_session_key, "api_server:web42")
+        self.assertEqual(gm._get("notify_platform"), "api_server")
+
+    def test_status_does_not_change_target(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
+        gm.handle_command("status", session_key="api_server:other")
+        self.assertEqual(gm.notify_session_key, "telegram:dm:1")
+
+    def test_timer_fire_notifies_target_chat(self):
+        import datetime as dt
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        now = dt.datetime.now()
+        out = gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
+        self.assertIn("Gaming mode ON", out)
+        gm._set("since", time.time() - 3600)  # pretend it was on an hour ago
+        gm.op_auto(hour=now.hour, minute=now.minute)
+        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0):
+            gm._start_timer()
+            self.assertTrue(self.wait_for(lambda: not gm.active, timeout=15),
+                            "auto-off did not fire")
+            self.assertTrue(self.wait_for(lambda: ctx.calls, timeout=5),
+                            "no status command was injected")
+        self.assertEqual(ctx.calls[0][0], core.NOTIFY_STATUS_CMD)
+        self.assertEqual(ctx.calls[0][1], {"session_key": "telegram:dm:1"})
+
+    def test_fire_without_target_does_not_inject(self):
+        import datetime as dt
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        now = dt.datetime.now()
+        gm._set("active", True)
+        gm._set("since", time.time() - 3600)
+        gm._set("models", ["TestModel-7B"])
+        gm.op_auto(hour=now.hour, minute=now.minute)  # arms the timer (on already)
+        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0):
+            self.assertTrue(self.wait_for(lambda: not gm.active, timeout=15),
+                            "auto-off did not fire")
+            time.sleep(0.3)
+        self.assertEqual(ctx.calls, [])
+
+    def test_rejected_injection_retries_once_then_gives_up(self):
+        ctx = self.FakeCtx(ok=False)
+        gm = self._gm(ctx)
+        gm._set("notify_session_key", "telegram:dm:1")
+        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0), \
+             unittest.mock.patch.object(core, "NOTIFY_RETRY_WAIT_S", 0.0):
+            gm._notify_auto_off("timer")
+        self.assertEqual(len(ctx.calls), 2)  # attempt + one retry, then give up
+
+    def test_catchup_notifies_target_chat(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm._set("active", True)
+        gm._set("since", time.time() - 3 * 86400)  # on days ago -> long past
+        gm._set("auto_minutes", 12 * 60)
+        gm._set("notify_session_key", "api_server:web42")
+        with unittest.mock.patch.object(core, "NOTIFY_BOOT_WAIT_S", 0.0):
+            gm.recover_on_load()
+        self.assertFalse(gm.active)
+        self.assertEqual(ctx.calls[0][0], core.NOTIFY_STATUS_CMD)
+        self.assertEqual(ctx.calls[0][1], {"session_key": "api_server:web42"})
+
+    def test_catchup_without_target_does_not_inject(self):
+        ctx = self.FakeCtx()
+        gm = self._gm(ctx)
+        gm._set("active", True)
+        gm._set("since", time.time() - 3 * 86400)
+        gm._set("auto_minutes", 12 * 60)
+        with unittest.mock.patch.object(core, "NOTIFY_BOOT_WAIT_S", 0.0):
+            gm.recover_on_load()
+        self.assertFalse(gm.active)
+        self.assertEqual(ctx.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
