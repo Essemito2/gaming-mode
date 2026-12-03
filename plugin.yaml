@@ -1,5 +1,5 @@
 name: gaming-mode
-version: 0.1.4
+version: 0.1.5
 manifest_version: 2
 description: "Pause local llama.cpp inference to free VRAM for gaming. /gaming on blocks new model turns and unloads the model; /gaming off resumes sessions. Includes live status, a daily auto-off, and a chat notification when the auto-off fires."
 author: Essemito2

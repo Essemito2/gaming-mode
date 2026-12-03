@@ -45,6 +45,7 @@ NOTIFY_RETRY_WAIT_S = 15.0    # one retry after a rejection (readiness races)
 BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
+TIMER_TICK_S = 15      # auto-off loop re-check interval (max sleep per iteration)
 HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")  # HH:MM (validated numerically below)
 
@@ -343,8 +344,11 @@ class GamingMode:
     def _auto_off_loop(self) -> None:
         # Idempotent: while the mode is ON the deadline is derived from ``since``
         # (when it was turned ON), never from the drifting ``now`` — so a sleep/
-        # wake, a clock slip or a restart can never skip the tick. If the deadline
-        # is already in the past when we wake, we fire immediately.
+        # wake, a clock slip or a restart can never skip the tick. It is
+        # re-derived on *every* tick (not once per wait), so a schedule change or
+        # a re-``on`` while the loop waits is picked up on the next tick instead
+        # of sleeping toward a stale deadline. The sleep is capped at the time
+        # left, so the fire lands within one tick of the deadline.
         while True:
             if self.auto_minutes is None:
                 return
@@ -361,10 +365,7 @@ class GamingMode:
                             target.strftime("%H:%M"))
                 self._notify_auto_off("timer")
                 continue
-            end = time.time() + (target - now).total_seconds()
-            while time.time() < end and self.auto_minutes is not None and self.active:
-                time.sleep(min(30.0, max(0.0, end - time.time())))
-            # re-loop: still active and past the deadline -> the next iteration fires.
+            time.sleep(min(TIMER_TICK_S, max(1.0, (target - now).total_seconds())))
 
     def _session_deadline(self) -> "dt.datetime | None":
         """First auto-off strictly after the mode was turned ON (``since``); falls

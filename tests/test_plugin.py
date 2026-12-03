@@ -282,6 +282,27 @@ class TestGamingMode(PluginBase):
             "auto-off did not fire when the session deadline had elapsed")
         self.assertEqual(gm._get("note"), "auto-off")
 
+    def test_schedule_change_while_waiting_retargets(self):
+        # Regression (v0.1.5): the loop used to lock the deadline once per wait,
+        # so changing the schedule (or re-``on``) mid-wait left it sleeping toward
+        # a stale deadline. The deadline must be re-derived every tick.
+        import datetime as dt
+        gm = self.gm  # real daemon-thread spawn
+        now = time.time()
+        gm._set("active", True)
+        gm._set("since", now - 60)  # turned on 1 min ago
+        far = dt.datetime.fromtimestamp(now + 3600)   # deadline ~1h away
+        gm.op_auto(hour=far.hour, minute=far.minute)
+        gm._start_timer()
+        time.sleep(1.0)  # the loop is now waiting toward the far deadline
+        near = dt.datetime.fromtimestamp(now + 15)    # new deadline ~15s away
+        res = gm.op_auto(hour=near.hour, minute=near.minute)
+        self.assertTrue(res["success"])
+        self.assertTrue(
+            self.wait_for(lambda: not gm.active, timeout=90),
+            "auto-off did not follow a schedule change made while the loop waited")
+        self.assertEqual(gm._get("note"), "auto-off")
+
     def test_pid_alive(self):
         self.assertTrue(server.pid_alive(os.getpid()))
         self.assertFalse(server.pid_alive(0))

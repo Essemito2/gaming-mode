@@ -46,7 +46,10 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
 - The daily auto-off runs on an in-process timer (no systemd/cron needed). The
   schedule is stored in plugin state as minutes-of-day (`HH:MM`), so a bare hour
-  like `5` and `5:30` both work.
+  like `5` and `5:30` both work. The deadline (first occurrence after the mode
+  was turned ON) is re-derived on every timer tick, so changing the schedule —
+  or turning the mode ON again — while the timer waits is picked up within one
+  tick instead of sleeping toward the previous deadline.
 - State (`active`, model list, `unloaded`, auto-off schedule) is stored in the
   plugin's persistent state (`ctx.state`), so a gateway restart re-arms
   everything: if gaming mode was ON, the model is unloaded again at startup.
