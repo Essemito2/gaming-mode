@@ -58,11 +58,17 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   first gateway start instead of waiting another whole day.
 - **Auto-off notification:** when the auto-off fires (timer tick *or* boot
   catch-up), the status command is injected into the chat that sent
-  `/gaming on` — on whatever surface it lives on (Telegram, Web UI, TUI). It is
-  a plain slash dispatch: no LLM turn, no model load. Requires
-  `plugins.entries.gaming-mode.allow_gateway_injection: true` in
+  `/gaming on`. It is a plain slash dispatch: no LLM turn, no model load.
+  Requires `plugins.entries.gaming-mode.allow_gateway_injection: true` in
   `~/.hermes/config.yaml`; without a registered chat, or if the injection is
   rejected, the off still happens and the event is only logged.
+  > **Warning — terminal surfaces:** if that chat lives in a terminal (classic
+  > CLI `hermes` or `hermes tui`), the notification will not show up. The
+  > gateway does deliver it to the session, but a terminal client sitting idle
+  > at the prompt does not render a response to a turn it did not start (Hermes
+  > core client behaviour, not a plugin bug). The auto-off itself still fires
+  > and the state flips correctly — only the message is invisible. Send
+  > `/gaming on` from Telegram or the Web UI to receive the notification there.
 
 ## Requirements
 
