@@ -70,6 +70,25 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   > and the state flips correctly — only the message is invisible. Send
   > `/gaming on` from Telegram or the Web UI to receive the notification there.
 
+## Disclosures
+
+- **Local reads only.** `status` probes local GPU/RAM counters best-effort
+  (`nvidia-smi`, `rocm-smi`, `/sys/class/drm`, system RAM) and talks to the
+  local llama.cpp router's own loopback HTTP API (`/models/unload`, `/slots`,
+  `/metrics`). No network calls to third-party services, no telemetry, no
+  credentials stored or read.
+- **Background work.** One in-process daemon thread runs the daily auto-off
+  timer; it dies with the gateway. No external processes are spawned.
+- **Turn vetoes.** While gaming mode is ON, the `pre_llm_call` hook blocks new
+  turns for the local model (the plugin's purpose); calls for other models pass
+  through untouched.
+- **Auto-off notification** is a plain slash dispatch (`/gaming status`) into
+  the chat that sent `/gaming on` — no LLM turn, no model load. It requires
+  `plugins.entries.gaming-mode.allow_gateway_injection: true` in
+  `~/.hermes/config.yaml`; without it the off still fires, log-only. It is not
+  visible from terminal surfaces (CLI/TUI) — see the warning in
+  "How it works".
+
 ## Requirements
 
 - Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
