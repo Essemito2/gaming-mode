@@ -1,5 +1,5 @@
 {
-  "block": "⚡ **Gaming-Modus aktiv** — das lokale Modell ist nicht geladen, daher wurde dieser Turn nicht verarbeitet. Laufenende Arbeit wurde pausiert und VRAM wird freigegeben. Wenn du fertig mit Gaming bist, sende `/gaming off`, um fortzufahren: offene Sitzungen setzen dort fort, wo sie geblieben sind, und das Modell wird bei der ersten Anfrage neu geladen.",
+  "block": "⚡ **Gaming-Modus aktiv** — das lokale Modell ist nicht geladen, daher wurde dieser Turn nicht verarbeitet. Laufende Arbeit wurde pausiert und VRAM wird freigegeben. Wenn du fertig mit Gaming bist, sende `/gaming off`, um fortzufahren: offene Sitzungen setzen dort fort, wo sie geblieben sind, und das Modell wird bei der ersten Anfrage neu geladen.",
   "on_ok": "Gaming-Modus AN — neue Modell-Turns werden blockiert. {models} wird entladen, sobald die laufende Arbeit abgeschlossen ist; Bestätigung über `/gaming status`.",
   "on_ok_already_unloaded": "Gaming-Modus AN — neue Modell-Turns werden blockiert. Das Modell war bereits entladen ({models}); kein VRAM zu freigeben.",
   "on_no_runtime": "Kein lokaler Modell-Runtime gefunden (kein llama.cpp-Server) — es gibt nichts zu pausieren. Aktiviere zuerst einen lokalen Runtime.",
