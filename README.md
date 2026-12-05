@@ -125,20 +125,27 @@ router and a dict-backed state.
 All user-facing strings live in `gaming/i18n.py` (English base, by design).
 The active language follows the same precedence as Hermes itself:
 `HERMES_LANGUAGE` env (per-profile `.env`) > the profile's `display.language`
-config > `en`.
+config > `en`. The language is resolved once per process start, so changing
+it takes a `hermes gateway restart`.
 
-Adding a language is **one JSON file** in `locales/` — no code changes, and a
-missing key or file falls back to English per key:
+All 16 non-English languages Hermes bundles ship with a full catalog —
+`af ar de es fr ga hu it ja ko pt ru tr uk zh zh-hant`, every key, no per-key
+fallbacks — so setting `display.language` to any of them is enough to get
+`/gaming` messages in that language. `en` is the built-in base, no file.
+Every catalog was exercised through the real `t()` path for all keys (zero
+fallbacks at runtime); full string-by-string review was done for `it` and
+`zh` only — report anything that reads wrong in another language.
+
+Adding a language (e.g. one Hermes bundles later) is **one JSON file** in
+`locales/` — no code changes, and a missing key or file falls back to English
+per key:
 
 ```json
 // locales/it.json
 { "off_already": "Modalità gaming già spenta." }
 ```
 
-The intended target set is the 17 languages Hermes bundles
-(`en` base, `af`, `ar`, `de`, `es`, `fr`, `ga`, `hu`, `it`, `ja`, `ko`, `pt`,
-`ru`, `tr`, `uk`, `zh`, `zh-hant`); catalogs are shipped as needed. See
-[locales/README.md](locales/README.md) for the full convention.
+See [locales/README.md](locales/README.md) for the full convention.
 
 ## Relationship to hermes-gaming-tray
 
