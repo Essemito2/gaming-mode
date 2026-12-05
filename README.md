@@ -72,11 +72,13 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
 
 ## Disclosures
 
-- **Local reads only.** `status` probes local GPU/RAM counters best-effort
-  (`nvidia-smi`, `rocm-smi`, `/sys/class/drm`, system RAM) and talks to the
-  local llama.cpp router's own loopback HTTP API (`/models/unload`, `/slots`,
-  `/metrics`). No network calls to third-party services, no telemetry, no
-  credentials stored or read.
+- **Local reads only.** The plugin reads Hermes' managed llama.cpp endpoint
+  file (`runtimes/llamacpp/server.json`) — including its local API key, which
+  is used only to authenticate with that same loopback router — and calls only
+  that router (`/models`, `/slots`, `/metrics`, `POST /models/unload`).
+  `status` also probes local GPU/RAM counters best-effort: `nvidia-smi`,
+  `rocm-smi`, `/sys/class/drm`, `free` (or `vm_stat`/`sysctl` on macOS).
+  No network calls to third-party services, no telemetry.
 - **Background work.** One in-process daemon thread runs the daily auto-off
   timer; it dies with the gateway. No external processes are spawned.
 - **Turn vetoes.** While gaming mode is ON, the `pre_llm_call` hook blocks new
