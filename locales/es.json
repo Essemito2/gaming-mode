@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Modo gaming activo** — el modelo local no está cargado, por lo que este turno no se procesó. El trabajo en curso quedó en pausa y la VRAM se está liberando. Cuando termines de jugar, envía `/gaming off` para reanudar: las sesiones abiertas continúan donde lo dejaron y el modelo se vuelve a cargar con la primera solicitud.",
+  "on_ok": "Modo gaming ON — los nuevos turnos del modelo están bloqueados. {models} se descargará de la memoria en cuanto el trabajo en curso termine; comprueba `/gaming status` para la confirmación.",
+  "on_ok_already_unloaded": "Modo gaming ON — los nuevos turnos del modelo están bloqueados. El modelo ya estaba descargado ({models}); no hay VRAM que liberar.",
+  "on_no_runtime": "No se encontró ningún runtime de modelo local (sin servidor llama.cpp) — no hay nada que pausar. Activa primero un runtime local.",
+  "on_server_error": "El servidor del modelo local no es accesible ({error}). El modo gaming no se activó.",
+  "on_already": "El modo gaming ya está ON (desde {since}).",
+  "no_models": "el router no tiene modelos cargados — nada que pausar",
+  "off_ok": "Modo gaming OFF — las sesiones pueden reanudar ahora. El modelo se vuelve a cargar con la primera solicitud.",
+  "off_already": "El modo gaming ya está OFF.",
+  "auto_set": "Apagado automático configurado: el modo gaming se apaga solo cada día a las {time} (hora local).",
+  "auto_disabled": "Apagado automático desactivado.",
+  "auto_status": "Apagado automático: {value}.",
+  "auto_bad_time": "Hora de apagado automático no válida: usa HH:MM (hora 0-23, minuto 0-59), p. ej. 05:30.",
+  "auto_off_catchup": "El modo gaming estaba ON pero su hora de apagado automático ya había pasado, así que se apagó automáticamente.",
+  "auto_off_fired": "El modo gaming se apagó automáticamente (apagado automático a las {time}). El modelo se vuelve a cargar con la primera solicitud.",
+  "status_header": "Estado del modo gaming",
+  "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Comando no reconocido. {help}",
+  "recovered": "El modo gaming estaba ON cuando el gateway se (re)inició; el modelo se está descargando para liberar VRAM."
+}

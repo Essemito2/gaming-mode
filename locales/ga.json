@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Mód chluiche gníomhach** — ní lódáladh an tsamhail áitiúil, mar sin ní phróiseáladh an cas seo. Cuirtear an obair atá ar siúl ar sos agus á scaoileadh an VRAM. Nuair a mbeidh tú déanta, seol `/gaming off` chun leanúint ar aghaidh: leanfaidh na seisiúin oscailte ón áit a d'fhan siad agus athlódálfar an t-samhail ar an gcéad iarratas.",
+  "on_ok": "Mód chluiche AR — blocálfar casanna nua na samhaile. Díchuirtear {models} in am a chríochnaíonn an obair atá ar siúl; seiceáil `/gaming status` chun deimhniú.",
+  "on_ok_already_unloaded": "Mód chluiche AR — blocálfar casanna nua na samhaile. Bhí an t-samhail díchurtha cheana ({models}); gan VRAM le scaoileadh.",
+  "on_no_runtime": "Níor aimsíodh rith-ama do shamhail áitiúil (gan fhreastalaí llama.cpp) — níl aon rud le cur ar sos. Cuir rith-am áitiúil ar siúl ar dtús.",
+  "on_server_error": "Ní féidir dul go dtí freastalaí na samhla áitiúla ({error}). Ní chuirtear an mód chluiche ar siúl.",
+  "on_already": "Tá an mód chluiche AR cheana (ón {since}).",
+  "no_models": "níl samhlacha céimithe ag an treoróir — níl aon rud le cur ar sos",
+  "off_ok": "Mód chluiche AS — is féidir leis na seisiúin leanúint anois. Athlódálfar an t-samhail ar an gcéad iarratas.",
+  "off_already": "Tá an mód chluiche AS cheana.",
+  "auto_set": "Socraíodh an díchur uathoibríoch: scaoileann an mód chluiche féin gach lá ag {time} (ama áitiúil).",
+  "auto_disabled": "Díchur uathoibríoch díchurtha.",
+  "auto_status": "Díchur uathoibríoch: {value}.",
+  "auto_bad_time": "Am díchuir uathoibríocha neamhzhí: úsáid HH:MM (uair 0-23, nóiméad 0-59), m.sh. 05:30.",
+  "auto_off_catchup": "Ba AR é an mód chluiche ach bhí a ama díchuir uathoibríocha caite cheana, mar sin cuireadh amach é go huathoibríoch.",
+  "auto_off_fired": "Cuireadh an mód chluiche amach go huathoibríoch (díchur uathoibríoch {time}). Athlódálfar an t-samhail ar an gcéad iarratas.",
+  "status_header": "Stádas an mhóid chluiche",
+  "cmd_help": "Úsáid: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Ní aithnítear an t-ordú. {help}",
+  "recovered": "Ba AR é an mód chluiche nuair a d'aththosaigh an gateway; á díchur an t-samhail chun VRAM a scaoileadh."
+}

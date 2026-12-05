@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Modo gaming ativo** — o modelo local não está carregado, portanto este turno não foi processado. O trabalho em andamento foi pausado e a VRAM está sendo liberada. Quando terminar de jogar, envie `/gaming off` para retomar: as sessões abertas continuam de onde pararam e o modelo recarrega no primeiro pedido.",
+  "on_ok": "Modo gaming ON — novos turnos do modelo estão bloqueados. {models} será descarregado assim que o trabalho em andamento terminar; confira `/gaming status` para confirmação.",
+  "on_ok_already_unloaded": "Modo gaming ON — novos turnos do modelo estão bloqueados. O modelo já estava descarregado ({models}); nenhuma VRAM a liberar.",
+  "on_no_runtime": "Nenhum runtime de modelo local encontrado (sem servidor llama.cpp) — não há nada para pausar. Ative primeiro um runtime local.",
+  "on_server_error": "O servidor do modelo local não está acessível ({error}). O modo gaming não foi ativado.",
+  "on_already": "O modo gaming já está ON (desde {since}).",
+  "no_models": "o router não tem modelos carregados — nada para pausar",
+  "off_ok": "Modo gaming OFF — as sessões podem retomar agora. O modelo recarrega no primeiro pedido.",
+  "off_already": "O modo gaming já está OFF.",
+  "auto_set": "Desligamento automático definido: o modo gaming se desliga sozinho todos os dias às {time} (hora local).",
+  "auto_disabled": "Desligamento automático desativado.",
+  "auto_status": "Desligamento automático: {value}.",
+  "auto_bad_time": "Hora de desligamento automático inválida: use HH:MM (hora 0-23, minuto 0-59), ex.: 05:30.",
+  "auto_off_catchup": "O modo gaming estava ON, mas a hora do desligamento automático já havia passado, então ele foi desligado automaticamente.",
+  "auto_off_fired": "O modo gaming foi desligado automaticamente (desligamento automático às {time}). O modelo recarrega no primeiro pedido.",
+  "status_header": "Status do modo gaming",
+  "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Comando não reconhecido. {help}",
+  "recovered": "O modo gaming estava ON quando o gateway (re)iniciou; o modelo está sendo descarregado para liberar VRAM."
+}

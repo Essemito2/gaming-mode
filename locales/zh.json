@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **游戏模式已启用** — 本地模型未加载，因此本轮未处理。进行中的工作已暂停，正在释放 VRAM。游戏结束后，发送 `/gaming off` 即可恢复：已打开的会话从中断处继续，模型将在首次请求时重新加载。",
+  "on_ok": "游戏模式已开启 — 新的模型回合已被阻止。{models} 将在进行中的工作结束后卸载；请查看 `/gaming status` 确认。",
+  "on_ok_already_unloaded": "游戏模式已开启 — 新的模型回合已被阻止。模型此前已卸载（{models}），没有可释放的 VRAM。",
+  "on_no_runtime": "未找到本地模型运行时（没有 llama.cpp 服务器） — 没有可暂停的内容。请先启用本地运行时。",
+  "on_server_error": "无法连接本地模型服务器（{error}）。游戏模式未启用。",
+  "on_already": "游戏模式已经处于开启状态（自 {since} 起）。",
+  "no_models": "路由器没有已暂存的模型 — 没有可暂停的内容",
+  "off_ok": "游戏模式已关闭 — 会话现在可以恢复。模型将在首次请求时重新加载。",
+  "off_already": "游戏模式已经处于关闭状态。",
+  "auto_set": "自动关闭已设置：游戏模式每天在 {time}（本地时间）自动关闭。",
+  "auto_disabled": "自动关闭已禁用。",
+  "auto_status": "自动关闭：{value}。",
+  "auto_bad_time": "自动关闭时间无效：请使用 HH:MM（小时 0-23，分钟 0-59），例如 05:30。",
+  "auto_off_catchup": "游戏模式原本是开启的，但其自动关闭时间已过，因此已自动关闭。",
+  "auto_off_fired": "游戏模式已自动关闭（自动关闭时间 {time}）。模型将在首次请求时重新加载。",
+  "status_header": "游戏模式状态",
+  "cmd_help": "用法：/gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "无法识别的命令。{help}",
+  "recovered": "网关（重新）启动时游戏模式处于开启状态；正在卸载模型以释放 VRAM。"
+}

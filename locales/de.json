@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Gaming-Modus aktiv** — das lokale Modell ist nicht geladen, daher wurde dieser Turn nicht verarbeitet. Laufenende Arbeit wurde pausiert und VRAM wird freigegeben. Wenn du fertig mit Gaming bist, sende `/gaming off`, um fortzufahren: offene Sitzungen setzen dort fort, wo sie geblieben sind, und das Modell wird bei der ersten Anfrage neu geladen.",
+  "on_ok": "Gaming-Modus AN — neue Modell-Turns werden blockiert. {models} wird entladen, sobald die laufende Arbeit abgeschlossen ist; Bestätigung über `/gaming status`.",
+  "on_ok_already_unloaded": "Gaming-Modus AN — neue Modell-Turns werden blockiert. Das Modell war bereits entladen ({models}); kein VRAM zu freigeben.",
+  "on_no_runtime": "Kein lokaler Modell-Runtime gefunden (kein llama.cpp-Server) — es gibt nichts zu pausieren. Aktiviere zuerst einen lokalen Runtime.",
+  "on_server_error": "Der lokale Modell-Server ist nicht erreichbar ({error}). Der Gaming-Modus wurde nicht aktiviert.",
+  "on_already": "Der Gaming-Modus ist bereits AN (seit {since}).",
+  "no_models": "der Router hat keine geladenen Modelle — nichts zu pausieren",
+  "off_ok": "Gaming-Modus AUS — die Sitzungen können jetzt fortsetzen. Das Modell wird bei der ersten Anfrage neu geladen.",
+  "off_already": "Der Gaming-Modus ist bereits AUS.",
+  "auto_set": "Auto-Off festgelegt: der Gaming-Modus schaltet sich täglich um {time} (lokale Zeit) aus.",
+  "auto_disabled": "Auto-Off deaktiviert.",
+  "auto_status": "Auto-Off: {value}.",
+  "auto_bad_time": "Ungültige Auto-Off-Zeit: nutze HH:MM (Stunde 0-23, Minute 0-59), z. B. 05:30.",
+  "auto_off_catchup": "Der Gaming-Modus war AN, aber seine Auto-Off-Zeit war bereits überschritten, daher wurde er automatisch ausgeschaltet.",
+  "auto_off_fired": "Der Gaming-Modus wurde automatisch ausgeschaltet (Auto-Off {time}). Das Modell wird bei der ersten Anfrage neu geladen.",
+  "status_header": "Gaming-Modus-Status",
+  "cmd_help": "Verwendung: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Unbekannter Befehl. {help}",
+  "recovered": "Der Gaming-Modus war AN, als das Gateway (neu)gestartet wurde; das Modell wird entladen, um VRAM freizugeben."
+}

@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Gaming mód aktív** — a helyi modell nincs betöltve, ezért ez a kör nem dolgozódott fel. A folyamatban lévő munka szüneteltetve lett, a VRAM felszabadítása folyamatban van. Amikor kész vagy, küldd a `/gaming off` parancsot a folytatáshoz: a megnyitott munkamenetek onnan folytatják, ahol abbamaradtak, a modell pedig az első kérésnél betöltődik újra.",
+  "on_ok": "Gaming mód BE — az új modellkörök blokkolva. {models} kibocsátása megtörténik, amint a folyamatban lévő munka befejeződik; a megerősítéshez nézd meg a `/gaming status` kimenetét.",
+  "on_ok_already_unloaded": "Gaming mód BE — az új modellkörök blokkolva. A modell már korábban kibocsátva lett ({models}); nincs felszabadítanivaló VRAM.",
+  "on_no_runtime": "Nincs helyi modell futtatókörnyezet (nincs llama.cpp szerver) — nincs mi szüneteltethető. Először engedélyez egy helyi futtatókörnyezetet.",
+  "on_server_error": "A helyi modell szervere nem elérhető ({error}). A gaming mód nem lett aktiválva.",
+  "on_already": "A gaming mód már BE van (a(z) {since} időpontja óta).",
+  "no_models": "a routerben nincs előkészített modell — nincs mi szüneteltethető",
+  "off_ok": "Gaming mód KINT — a munkamenetek most folytatódhatnak. A modell az első kérésnél betöltődik újra.",
+  "off_already": "A gaming mód már KINT van.",
+  "auto_set": "Automatikus kikapcsolás beállítva: a gaming mód minden nap {time} órakor (helyi idő) automatikusan kikapcsol.",
+  "auto_disabled": "Automatikus kikapcsolás kikapcsolva.",
+  "auto_status": "Automatikus kikapcsolás: {value}.",
+  "auto_bad_time": "Érvénytelen automatikus kikapcsolási idő: HH:MM formátumot használj (óra 0-23, perc 0-59), pl. 05:30.",
+  "auto_off_catchup": "A gaming mód BE volt, de az automatikus kikapcsolási ideje már lejárt, ezért automatikusan kikapcsolódott.",
+  "auto_off_fired": "A gaming mód automatikusan kikapcsolódott (automatikus kikapcsolás: {time}). A modell az első kérésnél betöltődik újra.",
+  "status_header": "Gaming mód állapota",
+  "cmd_help": "Használat: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Ismeretlen parancs. {help}",
+  "recovered": "A gateway (újra)indulásakor a gaming mód BE volt; a VRAM felszabadítása érdekében a modell kibocsátása folyamatban van."
+}

@@ -35,5 +35,6 @@ The intended set is the 17 languages Hermes bundles (see
 `en` (base), `af`, `ar`, `de`, `es`, `fr`, `ga`, `hu`, `it`, `ja`, `ko`, `pt`,
 `ru`, `tr`, `uk`, `zh`, `zh-hant`.
 
-Translations are added one file at a time as needed; shipping a catalog for a
-language is optional until it exists.
+All 16 non-English languages of the target set ship with a full catalog. If
+Hermes adds new base languages, add one file per language with the same
+pattern.

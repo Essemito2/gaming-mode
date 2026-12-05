@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Gaming-modus is aktief** — die plaaslike model is nie gelaai nie, so hierdie toer is nie verwerk nie. Aanhangende werk is gepouseer en VRAM word vrygestel. Wanneer jy klaar is om te speel, stuur `/gaming off` om aan te gaan: oop sessies gaan voort waar hulle staan en die model laai op die eerste versoek opnuut.",
+  "on_ok": "Gaming-modus AAN — nuwe modeltoere word geblokkeer. {models} word ontlai soos die aanhangende werk klaar is; kyk na `/gaming status` vir bevestiging.",
+  "on_ok_already_unloaded": "Gaming-modus AAN — nuwe modeltoere word geblokkeer. Die model was reeds ontlai ({models}); geen VRAM om vry te stel nie.",
+  "on_no_runtime": "Geen plaaslike model-runtime gevind nie (geen llama.cpp-bediener nie) — daar is niks om te pauseer nie. Aktiveer eers 'n plaaslike runtime.",
+  "on_server_error": "Die plaaslike modelbediener is nie bereikbaar nie ({error}). Gaming-modus is nie aktiveer nie.",
+  "on_already": "Gaming-modus is reeds AAN (sedert {since}).",
+  "no_models": "die router het geen opgestapelde modelle nie — niks om te pauseer nie",
+  "off_ok": "Gaming-modus AF — sessies kan nou aanhou. Die model laai op die eerste versoek opnuut.",
+  "off_already": "Gaming-modus is reeds AF.",
+  "auto_set": "Outo-aan-af ingestel: gaming-modus skakel homself elke dag om {time} (plaaslike tyd) af.",
+  "auto_disabled": "Outo-aan-af gedeaktiveer.",
+  "auto_status": "Outo-aan-af: {value}.",
+  "auto_bad_time": "Ongeldige outo-aan-af-tyd: gebruik HH:MM (uur 0-23, minuut 0-59), bv. 05:30.",
+  "auto_off_catchup": "Gaming-modus was AAN maar sy outo-aan-af-tyd het reeds verbygegaan, so dit is outomaties afgeskakel.",
+  "auto_off_fired": "Gaming-modus het outomaties afgeskakel (outo-aan-af {time}). Die model laai op die eerste versoek opnuut.",
+  "status_header": "Gaming-modus-status",
+  "cmd_help": "GEBRUIK: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Onherkende opdrag. {help}",
+  "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel."
+}

@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Oyun modu etkin** — yerel model yüklenmediği için bu tur işlenmedi. Devam eden çalışma duraklatıldı ve VRAM boşaltılıyor. Oyundan çıktığında devam etmek için `/gaming off` gönder: açık oturumlar kaldıkları yerden devam eder ve model ilk istekte yeniden yüklenir.",
+  "on_ok": "Oyun modu AÇIK — yeni model turları engellendi. {models}, devam eden çalışma biter bitmez boşaltılacak; onay için `/gaming status`'a bak.",
+  "on_ok_already_unloaded": "Oyun modu AÇIK — yeni model turları engellendi. Model zaten boşaltılmıştı ({models}); boşaltılacak VRAM yok.",
+  "on_no_runtime": "Yerel model çalışma zamanı bulunamadı (llama.cpp sunucusu yok) — duraklatılacak bir şey yok. Önce yerel bir çalışma zamanı etkinleştir.",
+  "on_server_error": "Yerel model sunucusuna ulaşılamıyor ({error}). Oyun modu etkinleştirilmedi.",
+  "on_already": "Oyun modu zaten AÇIK ({since} itibarıyla).",
+  "no_models": "router'ın hazır bekleyen modeli yok — duraklatılacak bir şey yok",
+  "off_ok": "Oyun modu KAPALI — oturumlar şimdi devam edebilir. Model ilk istekte yeniden yüklenir.",
+  "off_already": "Oyun modu zaten KAPALI.",
+  "auto_set": "Otomatik kapatma ayarlandı: oyun modu her gün {time} saatinde (yerel saat) kendini kapatır.",
+  "auto_disabled": "Otomatik kapatma devre dışı bırakıldı.",
+  "auto_status": "Otomatik kapatma: {value}.",
+  "auto_bad_time": "Geçersiz otomatik kapatma saati: HH:MM (saat 0-23, dakika 0-59) kullanın, ör. 05:30.",
+  "auto_off_catchup": "Oyun modu AÇIK'tı ancak otomatik kapatma saati geçmişti, bu yüzden otomatik olarak kapatıldı.",
+  "auto_off_fired": "Oyun modu otomatik olarak kapatıldı (otomatik kapatma {time}). Model ilk istekte yeniden yüklenir.",
+  "status_header": "Oyun modu durumu",
+  "cmd_help": "Kullanım: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Tanınmayan komut. {help}",
+  "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor."
+}

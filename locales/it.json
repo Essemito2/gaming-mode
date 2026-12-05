@@ -1,0 +1,21 @@
+{
+  "block": "⚡ **Modalità gaming attiva** — il modello locale non è caricato, quindi questo turno non è stato elaborato. Il lavoro in corso è stato messo in pausa e la VRAM viene liberata. Quando hai finito di giocare, invia `/gaming off` per riprendere: le sessioni aperte ripartono da dove erano e il modello si ricarica alla prima richiesta.",
+  "on_ok": "Modalità gaming ON — i nuovi turni del modello sono bloccati. {models} verrà rimosso dalla memoria non appena il lavoro in corso finisce; controlla `/gaming status` per la conferma.",
+  "on_ok_already_unloaded": "Modalità gaming ON — i nuovi turni del modello sono bloccati. Il modello era già stato rimosso dalla memoria ({models}); nessuna VRAM da liberare.",
+  "on_no_runtime": "Nessun runtime di modello locale trovato (nessun server llama.cpp) — non c'è niente da mettere in pausa. Abilita prima un runtime locale.",
+  "on_server_error": "Il server del modello locale non è raggiungibile ({error}). La modalità gaming non è stata attivata.",
+  "on_already": "La modalità gaming è già ON (dal {since}).",
+  "no_models": "il router non ha modelli caricati — niente da mettere in pausa",
+  "off_ok": "Modalità gaming OFF — le sessioni possono riprendere ora. Il modello si ricarica alla prima richiesta.",
+  "off_already": "La modalità gaming è già OFF.",
+  "auto_set": "Spegnimento automatico impostato: la modalità gaming si spegne ogni giorno alle {time} (ora locale).",
+  "auto_disabled": "Spegnimento automatico disattivato.",
+  "auto_status": "Spegnimento automatico: {value}.",
+  "auto_bad_time": "Ora di spegnimento automatico non valida: usa HH:MM (ora 0-23, minuto 0-59), es. 05:30.",
+  "auto_off_catchup": "La modalità gaming era ON ma il suo orario di spegnimento automatico era già passato, quindi è stata spenta automaticamente.",
+  "auto_off_fired": "La modalità gaming si è spenta automaticamente (spegnimento automatico alle {time}). Il modello si ricarica alla prima richiesta.",
+  "status_header": "Stato modalità gaming",
+  "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
+  "cmd_bad": "Comando non riconosciuto. {help}",
+  "recovered": "La modalità gaming era ON al (ri)avvio del gateway; il modello viene rimosso dalla memoria per liberare VRAM."
+}
