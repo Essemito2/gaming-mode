@@ -6,9 +6,12 @@ indicator of VRAM state; these counters are the friendly extra.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -71,24 +74,98 @@ def _amd(drm_root: str = "/sys/class/drm") -> dict | None:
     return None
 
 
+def _human_kb(kb: float) -> str:
+    """Human-readable size from kB (``15.4 GiB`` style)."""
+    val = float(kb)
+    for unit in ("KiB", "MiB", "GiB"):
+        if val < 1024:
+            return f"{int(val)} {unit}" if unit == "KiB" else f"{val:.1f} {unit}"
+        val /= 1024
+    return f"{val:.1f} TiB"
+
+
 def _system_ram() -> dict | None:
+    """System RAM, dispatched per platform. See the per-platform probes below."""
+    if os.name == "nt":
+        return _windows_ram()
+    if sys.platform == "darwin":
+        return _macos_ram()
+    return _linux_ram()
+
+
+def _linux_ram() -> dict | None:
     out = _run(["free", "-h"])
     for line in out.splitlines():
         if line.startswith("Mem:"):
             parts = line.split()
             if len(parts) >= 7:
                 return {"available": parts[6], "total": parts[1], "used": parts[2]}
-    if shutil.which("vm_stat"):  # macOS
-        page_out = _run(["vm_stat"])
-        m = re.search(r"Pages free:\s*(\d+)", page_out)
-        if m:
-            total_b = _run(["sysctl", "-n", "hw.memsize"]).strip()
-            return {
-                "available": f"{int(m.group(1)) * 4096 // (1024 * 1024)} MiB",
-                "total": f"{int(total_b) // (1024 * 1024)} MiB" if total_b.isdigit() else "n/a",
-                "used": "n/a",
-            }
+    # Fallback without external binaries: /proc/meminfo (values in kB).
+    try:
+        lines = Path("/proc/meminfo").read_text().splitlines()
+    except OSError:
+        return None
+    vals = {}
+    for line in lines:
+        key, sep, rest = line.partition(":")
+        if sep and key in ("MemTotal", "MemAvailable") and rest.split():
+            vals[key] = int(rest.split()[0])
+    if "MemTotal" in vals and "MemAvailable" in vals:
+        return {"available": _human_kb(vals["MemAvailable"]),
+                "total": _human_kb(vals["MemTotal"]),
+                "used": _human_kb(max(vals["MemTotal"] - vals["MemAvailable"], 0))}
     return None
+
+
+def _macos_ram() -> dict | None:
+    total = _run(["sysctl", "-n", "hw.memsize"]).strip()
+    if not total.isdigit():
+        return None
+    total_kb = int(total) // 1024
+    # memory_pressure reports the OS's own free percentage (compressed memory
+    # accounted); fall back to raw Pages free when the tool is unavailable.
+    m = re.search(r"System-wide memory free percentage:\s+([\d.]+)%",
+                  _run(["memory_pressure"]))
+    if m:
+        avail_kb = total_kb * float(m.group(1)) / 100.0
+    else:
+        p = re.search(r"Pages free:\s*(\d+)", _run(["vm_stat"]))
+        if not p:
+            return None
+        avail_kb = int(p.group(1)) * 4  # 4 KiB pages
+    return {"available": _human_kb(avail_kb), "total": _human_kb(total_kb),
+            "used": "n/a"}
+
+
+def _windows_ram() -> dict | None:
+    # PowerShell CIM (WMIC was removed from Windows 11); sizes in kB.
+    # Output encoding is version-dependent (UTF-8-with-BOM / UTF-16 on
+    # PowerShell 5.1), so decode the raw bytes and take the first variant
+    # that parses as JSON.
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+           "Get-CimInstance -ClassName Win32_OperatingSystem | "
+           "Select-Object TotalVisibleMemorySize,FreePhysicalMemory | "
+           "ConvertTo-Json -Compress"]
+    if not shutil.which(cmd[0]):
+        return None
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=15.0)
+    except (OSError, ValueError):
+        return None
+    data = None
+    for enc in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            data = json.loads(proc.stdout.decode(enc))
+            break
+        except (UnicodeDecodeError, ValueError):
+            continue
+    if not isinstance(data, dict):
+        return None
+    total_kb, free_kb = data.get("TotalVisibleMemorySize"), data.get("FreePhysicalMemory")
+    if not (isinstance(total_kb, int) and isinstance(free_kb, int) and total_kb > 0):
+        return None
+    return {"available": _human_kb(free_kb), "total": _human_kb(total_kb),
+            "used": _human_kb(max(total_kb - free_kb, 0))}
 
 
 def report() -> dict:

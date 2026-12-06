@@ -76,8 +76,10 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   file (`runtimes/llamacpp/server.json`) — including its local API key, which
   is used only to authenticate with that same loopback router — and calls only
   that router (`/models`, `/slots`, `/metrics`, `POST /models/unload`).
-  `status` also probes local GPU/RAM counters best-effort: `nvidia-smi`,
-  `rocm-smi`, `/sys/class/drm`, `free` (or `vm_stat`/`sysctl` on macOS).
+  `status` also probes local GPU/RAM counters best-effort: `nvidia-smi`
+  (NVIDIA, Linux/Windows), `rocm-smi` or `/sys/class/drm` (AMD, Linux),
+  `free` or `/proc/meminfo` (Linux RAM), `memory_pressure`/`vm_stat`/`sysctl`
+  (macOS RAM), and PowerShell `Win32_OperatingSystem` (Windows RAM).
   No network calls to third-party services, no telemetry.
 - **Background work.** One in-process daemon thread runs the daily auto-off
   timer; it dies with the gateway. No external processes are spawned.
@@ -95,9 +97,16 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
 
 - Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
   exist under your profile's `runtimes/llamacpp/`).
-- Multi-GPU and Windows are supported via the same router API; GPU memory
-  counters in `status` probe `nvidia-smi` / `rocm-smi` / `/sys/class/drm`
-  best-effort (on integrated GPUs it reports system RAM instead).
+- Multi-GPU and Windows are supported via the same router API; memory
+  counters in `status` probe best-effort: GPU via `nvidia-smi`
+  (Linux/Windows) or `rocm-smi` / `/sys/class/drm` (AMD, Linux), system RAM
+  via `free`/`/proc/meminfo` (Linux), `memory_pressure`/`vm_stat` (macOS), or
+  PowerShell (Windows). On integrated GPUs — and on AMD on Windows, where no
+  VRAM counter exists — system RAM is shown instead.
+- Counter verification status (v0.1.8): every RAM probe and both amdgpu
+  `/sys/class/drm` layouts are unit-tested; the AMD GPU + system RAM
+  combination was verified live on an RX 9070 (Linux 7.x). Not yet verified
+  live: the `nvidia-smi` path, the macOS path, and the Windows path.
 
 ## Install
 
@@ -133,8 +142,10 @@ All 16 non-English languages Hermes bundles ship with a full catalog —
 fallbacks — so setting `display.language` to any of them is enough to get
 `/gaming` messages in that language. `en` is the built-in base, no file.
 Every catalog was exercised through the real `t()` path for all keys (zero
-fallbacks at runtime); full string-by-string review was done for `it` and
-`zh` only — report anything that reads wrong in another language.
+fallbacks at runtime), and all 16 catalogs were string-by-string reviewed
+(2026-12, 19 corrections across ar/ga/hu/ja/zh-hant). `{since}` renders as
+an English relative string by design (no i18n framework). Report anything
+that reads wrong in a language you use.
 
 Adding a language (e.g. one Hermes bundles later) is **one JSON file** in
 `locales/` — no code changes, and a missing key or file falls back to English

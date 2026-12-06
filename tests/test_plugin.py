@@ -663,5 +663,92 @@ class TestVram(unittest.TestCase):
                 self.assertIsNone(vram._amd(drm_root=tmp))
 
 
+class TestRamProbes(unittest.TestCase):
+    """Per-platform RAM probes (Linux free//proc, macOS, Windows PowerShell)."""
+
+    def _mock_run(self, mapping):
+        """Patch vram._run: map of first-arg -> stdout."""
+        from gaming import vram
+
+        def fake(cmd: list[str], *args, **kwargs) -> str:
+            return mapping.get(cmd[0], "")
+
+        return unittest.mock.patch.object(vram, "_run", side_effect=fake)
+
+    def test_linux_ram_free(self):
+        from gaming import vram
+        with self._mock_run({"free": "               total        used\n"
+                                      "Mem:           31Gi       28Gi        1Gi        512Mi        2Gi        2Gi"}):
+            r = vram._linux_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r, {"available": "2Gi", "total": "31Gi", "used": "28Gi"})
+
+    def test_linux_ram_proc_meminfo_fallback(self):
+        from gaming import vram
+        info = ("MemTotal:       32768000 kB\n"
+                "MemFree:         1000000 kB\n"
+                "MemAvailable:    4194304 kB\n")
+        fake = unittest.mock.Mock()
+        fake.return_value.read_text.return_value = info
+        with self._mock_run({}), unittest.mock.patch.object(vram, "Path", fake):
+            r = vram._linux_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["total"], "31.2 GiB")
+        self.assertEqual(r["available"], "4.0 GiB")
+        self.assertEqual(r["used"], "27.2 GiB")
+
+    def test_macos_ram_memory_pressure(self):
+        from gaming import vram
+        with self._mock_run({"sysctl": "17179869184",
+                             "memory_pressure": "System-wide memory free percentage: 25.00%\n"}):
+            r = vram._macos_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["total"], "16.0 GiB")
+        self.assertEqual(r["available"], "4.0 GiB")
+
+    def test_macos_ram_pages_free_fallback(self):
+        from gaming import vram
+        with self._mock_run({"sysctl": "17179869184", "vm_stat": "Pages free:\t\t 1048576\n"}):
+            r = vram._macos_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["available"], "4.0 GiB")
+
+    def test_windows_ram_cim_json(self):
+        from gaming import vram
+        out = b'{"TotalVisibleMemorySize":16777216,"FreePhysicalMemory":4194304}'
+        with unittest.mock.patch.object(vram.shutil, "which", return_value="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"), \
+             unittest.mock.patch.object(vram.subprocess, "run",
+                                        return_value=unittest.mock.Mock(stdout=out)):
+            r = vram._windows_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r, {"available": "4.0 GiB", "total": "16.0 GiB",
+                             "used": "12.0 GiB"})
+
+    def test_windows_ram_utf8_bom(self):
+        # PowerShell 5.1 may emit a BOM; utf-8-sig must strip it.
+        from gaming import vram
+        out = b'\xef\xbb\xbf{"TotalVisibleMemorySize":8388608,"FreePhysicalMemory":1048576}'
+        with unittest.mock.patch.object(vram.shutil, "which", return_value="powershell.exe"), \
+             unittest.mock.patch.object(vram.subprocess, "run",
+                                        return_value=unittest.mock.Mock(stdout=out)):
+            r = vram._windows_ram()
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["total"], "8.0 GiB")
+        self.assertEqual(r["available"], "1.0 GiB")
+
+    def test_windows_ram_bad_output_none(self):
+        from gaming import vram
+        with unittest.mock.patch.object(vram.shutil, "which", return_value="powershell.exe"), \
+             unittest.mock.patch.object(vram.subprocess, "run",
+                                        return_value=unittest.mock.Mock(stdout=b"not json")):
+            self.assertIsNone(vram._windows_ram())
+
+    def test_human_kb(self):
+        from gaming import vram
+        self.assertEqual(vram._human_kb(512), "512 KiB")
+        self.assertEqual(vram._human_kb(8388608), "8.0 GiB")
+        self.assertEqual(vram._human_kb(3 * 1024 ** 3), "3.0 TiB")
+
+
 if __name__ == "__main__":
     unittest.main()
