@@ -9,7 +9,7 @@ Adding a language
 Drop one JSON catalog in the plugin's ``locales/`` directory — no code
 changes, no change to ``_M``:
 
-    locales/it.json  ->  {"off_already": "Modalità gaming già spenta."}
+    locales/it.json  ->  {"off_already": "La modalità gaming è già OFF."}
 
 Only the keys you want to override are needed; a missing key (or a missing
 file) falls back to English per key. Placeholders must match the English

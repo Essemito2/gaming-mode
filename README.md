@@ -21,16 +21,17 @@ reloads lazily on the first request — native runtime behaviour, no restart.
 
 The same operations are available to the agent as a `gaming` tool
 (`{"command": "on"|"off"|"status"|"auto", "hour": 0-23, "minute": 0-59}`), so it
-can react to "pausa il modello, vado a giocare" without any slash command.
+can react to "pause the model, I'm going to game" without any slash command.
 
 ## What happens to running work
 
 Work pauses at the **turn boundary**: a multi-step agent loop finishes its current
 step and is stopped at the next model call with a clear message:
 
-> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn was not
-> processed. In-flight work was paused and VRAM is being freed. When you are done
-> gaming, send `/gaming off` to resume.
+> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn
+> was not processed. In-flight work was paused and VRAM is being freed. When
+> you are done gaming, send `/gaming off` to resume: open sessions continue
+> where they left off and the model reloads on the first request.
 
 Nothing is lost: conversation state lives on disk, and after `/gaming off` every
 open session picks up on its next message. The model is reloaded automatically by
@@ -97,8 +98,8 @@ the runtime supervisor on the first request.
 
 - Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
   exist under your profile's `runtimes/llamacpp/`).
-- Multi-GPU and Windows are supported via the same router API; memory
-  counters in `status` probe best-effort: GPU via `nvidia-smi`
+- Windows and multi-GPU setups work unchanged: the plugin only talks to the
+  router's HTTP API. Memory counters in `status` are probed best-effort: GPU via `nvidia-smi`
   (Linux/Windows) or `rocm-smi` / `/sys/class/drm` (AMD, Linux), system RAM
   via `free`/`/proc/meminfo` (Linux), `memory_pressure`/`vm_stat` (macOS), or
   PowerShell (Windows). On integrated GPUs — and on AMD on Windows, where no
@@ -112,7 +113,7 @@ the runtime supervisor on the first request.
 
 ```bash
 hermes plugins install https://github.com/Essemito2/gaming-mode
-hermes gateway restart   # or `hermes restart` in the CLI
+hermes gateway restart
 ```
 
 Verify with `/gaming status` (works with the plugin enabled even while OFF —
@@ -143,7 +144,7 @@ fallbacks — so setting `display.language` to any of them is enough to get
 `/gaming` messages in that language. `en` is the built-in base, no file.
 Every catalog was exercised through the real `t()` path for all keys (zero
 fallbacks at runtime), and all 16 catalogs were string-by-string reviewed
-(2026-12, 19 corrections across ar/ga/hu/ja/zh-hant). `{since}` renders as
+(2026-12; 20 corrections across de/ar/ga/hu/ja/zh-hant). `{since}` renders
 an English relative string by design (no i18n framework). Report anything
 that reads wrong in a language you use.
 
@@ -153,7 +154,7 @@ per key:
 
 ```json
 // locales/it.json
-{ "off_already": "Modalità gaming già spenta." }
+{ "off_already": "La modalità gaming è già OFF." }
 ```
 
 See [locales/README.md](locales/README.md) for the full convention.

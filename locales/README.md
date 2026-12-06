@@ -8,7 +8,7 @@ English is the **base language**: the English strings live in `gaming/i18n.py`
 1. Create `locales/<lang>.json` with **only the keys you override**:
 
    ```json
-   { "off_already": "Modalità gaming già spenta." }
+   { "off_already": "La modalità gaming è già OFF." }
    ```
 
    The full key list is the `_M` dict in `gaming/i18n.py`.
