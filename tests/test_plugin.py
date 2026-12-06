@@ -607,5 +607,61 @@ class TestAutoOffNotify(PluginBase):
         self.assertEqual(ctx.calls, [])
 
 
+class TestVram(unittest.TestCase):
+    """vram.py probes: PATH check on the binary only, sysfs fallback layout
+    and counter units (KB on older kernels, bytes on newer ones)."""
+
+    def test_run_checks_binary_only(self):
+        # Regression: shutil.which() was applied to flags ("-h") too, which
+        # returned None and silently disabled every probe with arguments.
+        from gaming import vram
+        with unittest.mock.patch.object(vram.shutil, "which",
+                                        side_effect=lambda c: "/usr/bin/free" if c == "free" else None), \
+             unittest.mock.patch.object(vram.subprocess, "run",
+                                        return_value=unittest.mock.Mock(stdout="Mem:  1G  1G  1G  1G  1G  1G")):
+            self.assertEqual(vram._run(["free", "-h"]), "Mem:  1G  1G  1G  1G  1G  1G")
+
+    def test_run_missing_binary_returns_empty(self):
+        from gaming import vram
+        with unittest.mock.patch.object(vram.shutil, "which", return_value=None):
+            self.assertEqual(vram._run(["free", "-h"]), "")
+
+    def test_amd_sysfs_device_dir_bytes(self):
+        # Newer kernels (e.g. 7.x amdgpu) expose the counters under
+        # card1/device/ in BYTES — RX 9070 16 GB values.
+        from gaming import vram
+        with tempfile.TemporaryDirectory() as tmp:
+            dev = Path(tmp) / "card1" / "device"
+            dev.mkdir(parents=True)
+            (dev / "mem_info_vram_total").write_text("17095983104")
+            (dev / "mem_info_vram_used").write_text("16529022976")
+            with unittest.mock.patch.object(vram, "_run", return_value=""):
+                r = vram._amd(drm_root=tmp)
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["vendor"], "AMD")
+        self.assertEqual(r["total_mb"], 17095983104 // 1048576)
+        self.assertEqual(r["used_mb"], 16529022976 // 1048576)
+
+    def test_amd_sysfs_card_dir_kb(self):
+        # Older kernels expose the counters directly under card1/ in KB.
+        from gaming import vram
+        with tempfile.TemporaryDirectory() as tmp:
+            card = Path(tmp) / "card0"
+            card.mkdir()
+            (card / "mem_info_vram_total").write_text("16777216")  # 16 GB in KB
+            (card / "mem_info_vram_used").write_text("8388608")
+            with unittest.mock.patch.object(vram, "_run", return_value=""):
+                r = vram._amd(drm_root=tmp)
+        self.assertIsInstance(r, dict)
+        self.assertEqual(r["total_mb"], 16384)
+        self.assertEqual(r["used_mb"], 8192)
+
+    def test_amd_no_counters_returns_none(self):
+        from gaming import vram
+        with tempfile.TemporaryDirectory() as tmp:
+            with unittest.mock.patch.object(vram, "_run", return_value=""):
+                self.assertIsNone(vram._amd(drm_root=tmp))
+
+
 if __name__ == "__main__":
     unittest.main()
