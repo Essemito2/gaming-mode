@@ -34,7 +34,7 @@ step and is stopped at the next model call with a clear message:
 
 Nothing is lost: conversation state lives on disk, and after `/gaming off` every
 open session picks up on its next message. The model is reloaded automatically by
-the runtime supervisor on the first request (same lazy path as the tray's auto-off).
+the runtime supervisor on the first request.
 
 ## How it works
 
@@ -158,16 +158,6 @@ per key:
 
 See [locales/README.md](locales/README.md) for the full convention.
 
-## Relationship to hermes-gaming-tray
-
-This plugin is the *agent-side* companion of the `hermes-gaming-tray` KDE
-plasmoid. The tray gives you the desktop UX (double-click icon, settings,
-notifications); the plugin gives you the same workflow from chat and to the
-agent itself. They can coexist (the tray keeps its own state), or you can run
-the tray only as the status/notify surface and drive everything from chat.
-
 ## License
 
-MIT — see [LICENSE](LICENSE). Derived conceptually from `hermes-gaming-tray`
-(itself derived from Scriptinator, © tubbadu, GPL-3.0-or-later); no code was
-copied from the GPL project, only the workflow.
+MIT — see [LICENSE](LICENSE).
