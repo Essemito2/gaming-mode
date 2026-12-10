@@ -13,7 +13,14 @@ Semantics
                actually freed, and confirm the unload.
 * ``off``   -> unblock. Conversation state lives on disk, so open sessions
                resume on their next message; the model reloads lazily on the
-               first request (native runtime behaviour).
+               first request (native runtime behaviour). v0.3.1 additionally
+               *auto-resumes* the work the plugin paused: each paused session
+               gets an injected "continue" user message (see
+               ``_resume_paused``), so the work picks up without the user
+               having to ping every chat. The injection needs
+               ``plugins.entries.gaming-mode.allow_gateway_injection: true``;
+               without it (or when a paused chat was already resumed by hand)
+               the normal manual-resume behaviour applies.
 * ``status``-> live snapshot (mode, model statuses, memory, auto-off).
 * ``auto``  -> daily auto-off at HH:MM local time, kept in plugin state and
                re-armed on every gateway start (no systemd/cron dependency).
@@ -149,6 +156,61 @@ class GamingMode:
         return v if isinstance(v, str) and v.strip() else None
 
     @property
+    def paused_sessions(self) -> list:
+        """Sessions whose local-model turn the plugin stopped (v0.3.0+): a
+        list of ``{"key": session_key, "id": session_id | None}``, in the
+        order they were paused. Pre-0.3.1 state kept a single
+        ``stopped_session_key`` string; it is read through here so an
+        upgrade never loses a paused chat. Never mutated here — callers go
+        through :meth:`_record_paused` / :meth:`_clear_paused`."""
+        out = []
+        seen = set()
+        raw = self._get("stopped_sessions", None)
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                key = entry.get("key")
+                if not (isinstance(key, str) and key.strip()):
+                    continue
+                key = key.strip()
+                if key in seen:
+                    continue
+                seen.add(key)
+                sid = entry.get("id")
+                out.append({"key": key, "id": sid if isinstance(sid, str) and sid.strip() else None})
+        legacy = self._get("stopped_session_key", None)  # pre-0.3.1 single-key state
+        if isinstance(legacy, str) and legacy.strip() and legacy.strip() not in seen:
+            out.append({"key": legacy.strip(), "id": None})
+        return out
+
+    def _record_paused(self, session_key: str, session_id: str | None = None) -> None:
+        """Remember a session whose local-model turn was stopped by ``on``
+        (v0.3.0+), so ``off`` can auto-resume it. Dedupes by key; keeps the
+        first session id seen for a key (it is stable per session)."""
+        if not (isinstance(session_key, str) and session_key.strip()):
+            return
+        key = session_key.strip()
+        entries = [e for e in self._get("stopped_sessions", []) if isinstance(e, dict)]
+        for e in entries:
+            if e.get("key") == key:
+                if e.get("id") in (None, "") and isinstance(session_id, str) and session_id.strip():
+                    e["id"] = session_id.strip()
+                break
+        else:
+            entries.append({"key": key,
+                            "id": session_id.strip() if isinstance(session_id, str) and session_id.strip() else None})
+        self._set("stopped_sessions", entries)
+        # the pre-0.3.1 key mirrors the first paused chat so old state readers
+        # (and /gaming status on an unupgraded gateway) keep working
+        if not self._get("stopped_session_key"):
+            self._set("stopped_session_key", key)
+
+    def _clear_paused(self) -> None:
+        self._set("stopped_sessions", [])
+        self._set("stopped_session_key", None)
+
+    @property
     def auto_minutes(self) -> int | None:
         """Minutes-of-day (0-1439) for the daily auto-off, or None. Legacy
         ``auto_hour`` (0-23, i.e. :00) pre-0.1.2 state is read through here."""
@@ -228,7 +290,7 @@ class GamingMode:
         if kwargs is not None:
             stop_note = self._interrupt_session(kwargs)
             if stop_note and isinstance(kwargs.get("session_key"), str):
-                self._set("stopped_session_key", kwargs["session_key"])
+                self._record_paused(kwargs["session_key"], kwargs.get("session_id"))
         elif caller_agent is not None:
             stop_note = self._interrupt_agent(caller_agent)
         if loaded_ids:
@@ -245,13 +307,119 @@ class GamingMode:
     def op_off(self) -> dict:
         if not self.active:
             return {"success": True, "message": i18n.t("off_already")}
-        paused = self._get("stopped_session_key", None)
+        paused = self.paused_sessions
         self._set_active(False, unloaded=False, note="")
-        self._set("stopped_session_key", None)
+        self._clear_paused()
         message = i18n.t("off_ok")
-        if isinstance(paused, str) and paused.strip():
-            message += "\n" + i18n.t("paused_work_line", chat=paused)
+        # v0.3.1: auto-resume the work the plugin paused (injected "continue"
+        # per paused session). Never fatal: a resume problem only degrades to
+        # the manual-resume messaging below.
+        resumed, skipped, denied = self._resume_paused(paused, source="off")
+        if resumed:
+            message += "\n" + i18n.t("off_resumed", n=len(resumed), chats=", ".join(resumed))
+        if skipped:
+            message += "\n" + i18n.t("off_resumed_manual", chats=", ".join(skipped))
+        if denied:
+            message += "\n" + i18n.t("off_resume_denied", chats=", ".join(denied))
         return {"success": True, "message": message}
+
+    # ---------------- auto-resume of paused work (v0.3.1) ----------------
+    def _session_running(self, entry: dict) -> bool:
+        """True when the session already has a turn running (the user already
+        resumed it by hand). Conservative: a pending (starting) turn keyed on
+        the session counts; the pending sentinel of *another* session does
+        not. Without a visible gateway runner (tests, a bare CLI) the answer
+        is ``False`` — the injection then proceeds and, worst case, produces
+        one harmless "nothing to resume" turn."""
+        runner = _gateway_runner()
+        if runner is None:
+            return False
+        try:
+            items = runner._running_agent_items()
+        except Exception:
+            return False
+        key = entry.get("key")
+        sid = entry.get("id")
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+        for k, agent in items:
+            if agent is None:
+                continue
+            if k == key:  # includes this session's pending sentinel
+                return True
+            if sid and agent is not _AGENT_PENDING_SENTINEL \
+                    and getattr(agent, "session_id", None) == sid:
+                return True
+        return False
+
+    def _resume_paused(self, paused: list, source: str = "off"):
+        """Inject a "continue" user message into each paused session so the
+        work resumes automatically once gaming mode ends (v0.3.1).
+
+        Returns ``(resumed, skipped, denied)`` — lists of session keys:
+        *resumed* = the host accepted the injection (the work now resumes,
+        the model reloads lazily on first request); *skipped* = the session
+        already had a turn running (resumed by hand); *denied* = the host
+        rejected the injection (e.g. ``allow_gateway_injection`` not set) —
+        those chats need a manual message. Never raises: a resume problem
+        must not break ``off``."""
+        resumed, skipped, denied = [], [], []
+        if not paused:
+            return resumed, skipped, denied
+        if self._ctx is None:
+            return resumed, skipped, [e["key"] for e in paused]
+        for entry in paused:
+            key = entry["key"]
+            try:
+                if self._session_running(entry):
+                    skipped.append(key)
+                    continue
+                ok = bool(self._ctx.inject_message(
+                    i18n.t("resume_prompt"), session_key=key))
+            except Exception:
+                log.exception("gaming-mode: auto-resume (%s) injection crashed "
+                              "for %s", source, key)
+                ok = False
+            if ok:
+                resumed.append(key)
+                log.info("gaming-mode: auto-resume (%s): %s", source, key)
+            else:
+                denied.append(key)
+                log.warning("gaming-mode: auto-resume (%s): injection rejected "
+                            "for %s (plugins.entries.gaming-mode."
+                            "allow_gateway_injection set?)", source, key)
+        return resumed, skipped, denied
+
+    def _resume_paused_background(self, source: str) -> None:
+        """Auto-off path (timer / boot catch-up): resume the paused work in a
+        background thread after a short settle — the boot catch-up fires at
+        plugin load, before inbound is ready (same pattern as
+        ``_notify_auto_off``). One retry for rejected injections. The paused
+        list is captured and cleared up front so a re-entry cannot double-
+        inject; ``_resume_paused`` skips sessions that resumed in the meantime.
+        """
+        paused = self.paused_sessions
+        if not paused:
+            return
+        self._clear_paused()
+        wait_s = NOTIFY_BOOT_WAIT_S if source == "catchup" else NOTIFY_TIMER_WAIT_S
+
+        def _deliver():
+            if wait_s:
+                time.sleep(wait_s)
+            resumed, skipped, denied = self._resume_paused(paused, source=source)
+            if denied:
+                time.sleep(NOTIFY_RETRY_WAIT_S)
+                retried, _sk2, denied2 = self._resume_paused(
+                    [e for e in paused if e["key"] in set(denied)], source=source)
+                log.info("gaming-mode: auto-resume (%s): retry resumed %d, "
+                         "still denied %d", source, len(retried), len(denied2))
+            log.info("gaming-mode: auto-resume (%s): %d resumed, %d skipped, "
+                     "%d denied", source, len(resumed), len(skipped), len(denied))
+
+        self._background(_deliver, f"gaming-mode-resume-{source}")
 
     def op_status(self) -> dict:
         return {"success": True, "message": i18n.t("status_header"), "state": self._status()}
@@ -288,9 +456,9 @@ class GamingMode:
             "auto_off": "off" if self.auto_minutes is None else self._fmt_mm(self.auto_minutes),
             "note": self._get("note", "") or "",
         }
-        paused = self._get("stopped_session_key", None)
-        if isinstance(paused, str) and paused.strip():
-            st["paused_work"] = paused
+        paused = self.paused_sessions
+        if paused:
+            st["paused_work"] = [e["key"] for e in paused]
         info = self._info()
         if not info:
             st["server"] = {"present": False}
@@ -559,6 +727,7 @@ class GamingMode:
                 self._set_active(False, unloaded=False, note="auto-off")
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
+                self._resume_paused_background("timer")
                 self._notify_auto_off("timer")
                 continue
             time.sleep(min(TIMER_TICK_S, max(1.0, (target - now).total_seconds())))
@@ -630,6 +799,7 @@ class GamingMode:
         if sched is not None and dt.datetime.now() >= sched:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
+            self._resume_paused_background("catchup")
             self._notify_auto_off("catchup")
             return True
         return False
@@ -783,9 +953,17 @@ class GamingMode:
         server = st.get("server") or {}
         srv = "server down" if not server.get("present") else (
             "server ok" if server.get("pid_alive") else "server pid gone")
+        paused = st.get("paused_work")
+        if paused:
+            if len(paused) == 1:
+                paused_part = i18n.t("paused_work_line", chat=paused[0])
+            else:
+                paused_part = i18n.t("paused_work_count", n=len(paused),
+                                     chats=", ".join(paused))
+        else:
+            paused_part = ""
         return (f"mode: {'ON' if st['active'] else 'off'} | unloaded: {st['unloaded']} | "
                 f"since: {st['since']} | auto-off: {st['auto_off']} | {srv} | "
                 f"models: {models} | " + (", ".join(bits) if bits else "memory: n/a")
                 + (f" | note: {st['note']}" if st.get("note") else "")
-                + (f" | " + i18n.t("paused_work_line", chat=st["paused_work"])
-                   if st.get("paused_work") else ""))
+                + (f" | {paused_part}" if paused_part else ""))

@@ -73,7 +73,30 @@ _M = {
         "when the turn ends on its own."
     ),
     "paused_work_line": (
-        "Paused work in {chat} \u2014 send a message in that chat to resume it."
+        "Paused work in {chat} \u2014 it resumes automatically when you send "
+        "`/gaming off` (or send a message in that chat to resume it earlier)."
+    ),
+    "paused_work_count": (
+        "Paused work in {n} chats: {chats} \u2014 they resume automatically when "
+        "you send `/gaming off`."
+    ),
+    # v0.3.1 auto-resume: the user message injected into each paused session
+    # when gaming mode turns off (read by the model, any language works)
+    "resume_prompt": (
+        "Gaming mode just turned off. Resume the work that was paused: "
+        "continue from where you were interrupted."
+    ),
+    "off_resumed": (
+        "Paused work now resumes automatically in {n} chat(s): {chats}."
+    ),
+    "off_resumed_manual": (
+        "Already resumed by hand (a turn was running) \u2014 no action needed: "
+        "{chats}."
+    ),
+    "off_resume_denied": (
+        "Auto-resume was not possible for: {chats} \u2014 send a message in those "
+        "chats to resume the work. To enable auto-resume, set "
+        "plugins.entries.gaming-mode.allow_gateway_injection: true."
     ),
     "auto_set": "Auto-off set: gaming mode turns itself off every day at {time} (local time).",
     "auto_disabled": "Auto-off disabled.",

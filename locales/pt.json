@@ -10,7 +10,6 @@
   "off_already": "O modo gaming já está OFF.",
   "turn_stopped": "⏹ O trabalho em andamento foi interrompido — pausado, contexto preservado. Retoma quando você enviar uma mensagem neste chat.",
   "turn_stop_failed": "⚠ Um trabalho em andamento não pôde ser interrompido; o modelo será descarregado da memória quando o turno terminar por conta própria.",
-  "paused_work_line": "Trabalho em pausa em {chat} — envie uma mensagem nesse chat para retomar.",
   "auto_set": "Desligamento automático definido: o modo gaming se desliga sozinho todos os dias às {time} (hora local).",
   "auto_disabled": "Desligamento automático desativado.",
   "auto_status": "Desligamento automático: {value}.",
@@ -20,5 +19,11 @@
   "status_header": "Status do modo gaming",
   "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Comando não reconhecido. {help}",
-  "recovered": "O modo gaming estava ON quando o gateway (re)iniciou; o modelo está sendo descarregado para liberar VRAM."
+  "recovered": "O modo gaming estava ON quando o gateway (re)iniciou; o modelo está sendo descarregado para liberar VRAM.",
+  "paused_work_line": "Trabalho pausado em {chat} — retoma automaticamente quando enviar `/gaming off` (ou envie uma mensagem nessa chat para retomar antes).",
+  "paused_work_count": "Trabalho pausado em {n} chats: {chats} — retoma automaticamente quando enviar `/gaming off`.",
+  "resume_prompt": "O modo gaming acabou de ser desativado. Retome o trabalho que estava pausado: continue de onde foi interrompido.",
+  "off_resumed": "O trabalho pausado retoma agora automaticamente em {n} chat(s): {chats}.",
+  "off_resumed_manual": "Já retomado manualmente (já havia um turno em curso) — nenhuma ação necessária: {chats}.",
+  "off_resume_denied": "A retoma automática não foi possível para: {chats} — envie uma mensagem nesses chats para retomar o trabalho. Para habilitar a retoma automática, defina plugins.entries.gaming-mode.allow_gateway_injection: true."
 }

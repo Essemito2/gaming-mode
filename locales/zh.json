@@ -10,7 +10,6 @@
   "off_already": "游戏模式已经处于关闭状态。",
   "turn_stopped": "⏹ 进行中的工作已停止 — 已暂停，上下文保留。你在这个聊天中发送消息后会自动恢复。",
   "turn_stop_failed": "⚠ 无法停止进行中的工作；回合自行结束后模型才会从内存中卸载。",
-  "paused_work_line": "{chat} 中有暂停的工作 — 发送一条消息到该聊天即可恢复。",
   "auto_set": "自动关闭已设置：游戏模式每天在 {time}（本地时间）自动关闭。",
   "auto_disabled": "自动关闭已禁用。",
   "auto_status": "自动关闭：{value}。",
@@ -20,5 +19,11 @@
   "status_header": "游戏模式状态",
   "cmd_help": "用法：/gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "无法识别的命令。{help}",
-  "recovered": "网关（重新）启动时游戏模式处于开启状态；正在卸载模型以释放 VRAM。"
+  "recovered": "网关（重新）启动时游戏模式处于开启状态；正在卸载模型以释放 VRAM。",
+  "paused_work_line": "{chat} 中有暂停的工作 — 当你发送 `/gaming off` 时会自动恢复（如想更早恢复，请向该聊天发送消息）。",
+  "paused_work_count": "{n} 个聊天中有暂停的工作：{chats} — 当你发送 `/gaming off` 时会自动恢复。",
+  "resume_prompt": "游戏模式刚刚关闭。请恢复之前暂停的工作：从中断处继续。",
+  "off_resumed": "暂停的工作现在自动恢复于 {n} 个聊天：{chats}。",
+  "off_resumed_manual": "已手动恢复（回合已在进行中）—— 无需操作：{chats}。",
+  "off_resume_denied": "以下聊天无法自动恢复：{chats} — 请向这些聊天发送消息以恢复工作。要启用自动恢复，请设置 plugins.entries.gaming-mode.allow_gateway_injection: true。"
 }

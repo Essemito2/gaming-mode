@@ -10,7 +10,6 @@
   "off_already": "Oyun modu zaten KAPALI.",
   "turn_stopped": "⏹ Devam eden iş durduruldu — duraklatıldı, bağlam korundu. Bu sohbete mesaj gönderdiğinde yeniden başlar.",
   "turn_stop_failed": "⚠ Çalışan bir iş durdurulamadı; model, tur kendiliğinden bittiğinde bellekten kaldırılacak.",
-  "paused_work_line": "{chat} içinde duraklatılmış iş — kaldırmak için o sohbete bir mesaj gönderin.",
   "auto_set": "Otomatik kapatma ayarlandı: oyun modu her gün {time} saatinde (yerel saat) kendini kapatır.",
   "auto_disabled": "Otomatik kapatma devre dışı bırakıldı.",
   "auto_status": "Otomatik kapatma: {value}.",
@@ -20,5 +19,11 @@
   "status_header": "Oyun modu durumu",
   "cmd_help": "Kullanım: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Tanınmayan komut. {help}",
-  "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor."
+  "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor.",
+  "paused_work_line": "{chat} içinde duraklatılan iş — `/gaming off` gönderdiğinde otomatik olarak devam edecek (daha önce devam etmek istersen o sohbete bir mesaj gönder).",
+  "paused_work_count": "{n} sohbette duraklatılan iş: {chats} — `/gaming off` gönderdiğinde otomatik olarak devam edecek.",
+  "resume_prompt": "Oyun modu az önce kapatıldı. Duraklatılan işe devam edin: kesildiğiniz yerden sürdürün.",
+  "off_resumed": "Duraklatılan iş artık {n} sohbette otomatik olarak yeniden başlıyor: {chats}.",
+  "off_resumed_manual": "Zaten elle devam edildi (bir tur zaten çalışıyordu) — işlem gerekmiyor: {chats}.",
+  "off_resume_denied": "Aşağıdaki sohbetlerde otomatik devam mümkün olmadı: {chats} — işi sürdürmek için o sohbetlere bir mesaj gönderin. Otomatik devamı etkinleştirmek için plugins.entries.gaming-mode.allow_gateway_injection: true olarak ayarlayın."
 }

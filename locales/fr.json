@@ -10,7 +10,6 @@
   "off_already": "Le mode gaming est déjà OFF.",
   "turn_stopped": "⏹ Le travail en cours a été arrêté — en pause, contexte conservé. Il reprendra lorsque vous enverrez un message dans cette discussion.",
   "turn_stop_failed": "⚠ Un travail en cours n'a pas pu être arrêté ; le modèle sera déchargé de la mémoire lorsque le tour se terminera de lui-même.",
-  "paused_work_line": "Travail en pause dans {chat} — envoyez un message dans cette discussion pour le reprendre.",
   "auto_set": "Arrêt automatique programmé : le mode gaming s'éteint tout seul tous les jours à {time} (heure locale).",
   "auto_disabled": "Arrêt automatique désactivé.",
   "auto_status": "Arrêt automatique : {value}.",
@@ -20,5 +19,11 @@
   "status_header": "Statut du mode gaming",
   "cmd_help": "Utilisation : /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Commande non reconnue. {help}",
-  "recovered": "Le mode gaming était ON au (re)démarrage du gateway ; le modèle est en cours de déchargement pour libérer la VRAM."
+  "recovered": "Le mode gaming était ON au (re)démarrage du gateway ; le modèle est en cours de déchargement pour libérer la VRAM.",
+  "paused_work_line": "Travail en pause dans {chat} — il reprendra automatiquement quand vous enverrez `/gaming off` (ou envoyez un message dans cette chat pour le reprendre plus tôt).",
+  "paused_work_count": "Travail en pause dans {n} chats : {chats} — il reprendra automatiquement quand vous enverrez `/gaming off`.",
+  "resume_prompt": "Le mode gaming vient d'être désactivé. Reprenez le travail qui était en pause : continuez là où vous aviez été interrompu.",
+  "off_resumed": "Le travail en pause reprend maintenant automatiquement dans {n} chat(s) : {chats}.",
+  "off_resumed_manual": "Déjà repris à la main (un tour était déjà en cours) — aucune action nécessaire : {chats}.",
+  "off_resume_denied": "La reprise automatique n'a pas été possible pour : {chats} — envoyez un message dans ces chats pour reprendre le travail. Pour activer la reprise automatique, définissez plugins.entries.gaming-mode.allow_gateway_injection: true."
 }

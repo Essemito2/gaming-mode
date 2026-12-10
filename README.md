@@ -15,7 +15,7 @@ first request — native runtime behaviour, no restart.
 | Command | What it does |
 |---|---|
 | `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; on Hermes 1.0.0 the running local-model turn in your chat is stopped (paused, resumable), and the model unloads. |
-| `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. |
+| `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. Paused work auto-resumes: each paused chat gets an injected continue message (v0.3.1). |
 | `/gaming status` | Live snapshot: mode, per-model status, GPU/RAM usage, auto-off schedule. |
 | `/gaming auto 5:30` | Daily auto-off at 05:30 local time (HH:MM; a bare hour like `5` means 05:00). |
 | `/gaming auto` | Show the current auto-off schedule. |
@@ -36,9 +36,14 @@ on disk), and the turn is marked paused. The command replies with:
 > ⏹ In-flight work was stopped — paused, context preserved. It resumes when you
 > send a message in this chat.
 
-Send any message in that chat (or `/gaming off` from anywhere) and the session
-continues from where it was interrupted. `status` shows a line for every paused
-chat so you know what to resume.
+Send any message in that chat and the session continues from where it was
+interrupted. **On `/gaming off`, the plugin auto-resumes the paused work
+(v0.3.1):** it injects a short continue message into each paused session, so
+the work picks up without you pinging every chat. A chat you already resumed
+by hand is skipped, and without
+`plugins.entries.gaming-mode.allow_gateway_injection: true` the auto-resume
+degrades to the manual behaviour — the `off` reply lists the paused chats
+instead. `status` shows a line for every paused chat.
 
 The stop is deliberately scoped:
 
@@ -84,6 +89,14 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   `busy_policy="dispatch"` so it runs while a turn is in flight (gateways
   without that option still load it; the command then simply queues until the
   turn ends, as before).
+- **Auto-resume (v0.3.1).** Every chat whose local-model turn `on` stopped is
+  recorded in persistent state (multi-session; the pre-0.3.1 single-key state
+  migrates automatically). On `off`, the plugin injects a short continue user
+  message into each still-paused session — the same `ctx.inject_message` path
+  as the auto-off notification, so it requires
+  `plugins.entries.gaming-mode.allow_gateway_injection: true`. A session that
+  already has a turn running is skipped; a rejected injection only degrades to
+  the manual-resume listing. Never fatal.
 - Unloading uses the router's own HTTP API (`POST /models/unload`) — the same
   mechanism Hermes' local-runtime supervisor uses — with a busy probe
   (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
@@ -183,6 +196,9 @@ left until the next deadline.
   live: the `nvidia-smi` path, the macOS path, and the Windows path.
   Dashboard badge (v0.2.0): payload unit-tested; route + hover tooltip
   verified live on Linux (AMD `/sys/class/drm` counters).
+  Auto-resume (v0.3.1): unit-tested (paused-session state, legacy single-key
+  migration, resume/skip/denied paths); the live E2E (on mid-turn, off,
+  resumed turn arriving in the chat) is still to be verified.
 
 ## Install
 
@@ -221,7 +237,10 @@ fallbacks — so setting `display.language` to any of them is enough to get
 `/gaming` messages in that language. `en` is the built-in base, no file.
 Every catalog was exercised through the real `t()` path for all keys (zero
 fallbacks at runtime), and all 16 catalogs were string-by-string reviewed
-(2026-12, 19 corrections across ar/ga/hu/ja/zh-hant). `{since}` renders as
+(2026-12, 19 corrections across ar/ga/hu/ja/zh-hant). The 8 keys added in
+v0.3.1 are exercised the same way in every catalog (zero fallbacks) and are
+mechanically checked (key coverage + per-key placeholder match); their
+string-by-string linguistic review is still pending. `{since}` renders as
 an English relative string by design (no i18n framework). Report anything
 that reads wrong in a language you use.
 
