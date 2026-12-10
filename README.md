@@ -3,16 +3,18 @@
 Pause local [llama.cpp](https://github.com/ggml-org/llama.cpp) inference to free VRAM
 for gaming — from anywhere you can talk to Hermes (CLI, Telegram, Web UI, TUI).
 
-`/gaming on` blocks new model turns, waits for in-flight work to drain, unloads the
-model so the VRAM is actually freed, and confirms it. `/gaming off` resumes: open
-sessions continue where they left off (conversation state is on disk) and the model
-reloads lazily on the first request — native runtime behaviour, no restart.
+`/gaming on` blocks new model turns and frees the VRAM, and on Hermes 1.0.0 it
+also **stops the running local-model turn in your chat** — the same hard
+interrupt the Stop button uses — pausing in-flight work (not losing it), then
+unloads the model. `/gaming off` resumes: open sessions continue where they
+left off (conversation state is on disk) and the model reloads lazily on the
+first request — native runtime behaviour, no restart.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; the model unloads after in-flight work finishes. |
+| `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; on Hermes 1.0.0 the running local-model turn in your chat is stopped (paused, resumable), and the model unloads. |
 | `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. |
 | `/gaming status` | Live snapshot: mode, per-model status, GPU/RAM usage, auto-off schedule. |
 | `/gaming auto 5:30` | Daily auto-off at 05:30 local time (HH:MM; a bare hour like `5` means 05:00). |
@@ -21,27 +23,67 @@ reloads lazily on the first request — native runtime behaviour, no restart.
 
 The same operations are available to the agent as a `gaming` tool
 (`{"command": "on"|"off"|"status"|"auto", "hour": 0-23, "minute": 0-59}`), so it
-can react to "pause the model, I'm going to game" without any slash command.
+can react to "pausa il modello, vado a giocare" without any slash command.
 
 ## What happens to running work
 
-Work pauses at the **turn boundary**: a multi-step agent loop finishes its current
-step and is stopped at the next model call with a clear message:
+**On Hermes 1.0.0 the in-flight turn is stopped, not waited for.** `/gaming on`
+sends the running local-model turn of the calling chat the same hard interrupt
+the Stop button sends: the agent stops after its current tool call, the
+conversation keeps everything up to that point (nothing is lost — state lives
+on disk), and the turn is marked paused. The command replies with:
 
-> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn
-> was not processed. In-flight work was paused and VRAM is being freed. When
-> you are done gaming, send `/gaming off` to resume: open sessions continue
-> where they left off and the model reloads on the first request.
+> ⏹ In-flight work was stopped — paused, context preserved. It resumes when you
+> send a message in this chat.
+
+Send any message in that chat (or `/gaming off` from anywhere) and the session
+continues from where it was interrupted. `status` shows a line for every paused
+chat so you know what to resume.
+
+The stop is deliberately scoped:
+
+- **Only the calling chat's local-model turn** is interrupted. Turns running
+  on cloud models (no VRAM at stake) and local turns in other chats are left
+  alone; if a local-model turn in another chat is still running when the unload
+  runs, the unload simply waits for it to finish (bounded by a timeout) instead
+  of killing work in a chat that did not ask to stop.
+- **Agent-side tool calls** (`gaming on` invoked by the LLM) use the same path
+  when the dispatch carries the caller's session id — the calling agent's own
+  local-model turn is stopped, which is the expected outcome of the agent
+  deciding to free VRAM mid-task.
+- **Older Hermes** (without the in-process agent-interrupt API) degrades to the
+  previous behaviour: the turn ends on its own at the next step, the `pre_llm_call`
+  veto blocks the following model call with the pause message below, and the
+  unload waits for the busy probe.
+
+On older Hermes — or whenever a turn could not be interrupted — work pauses at
+the **turn boundary**: a multi-step agent loop finishes its current step and is
+stopped at the next model call with a clear message:
+
+> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn was not
+> processed. In-flight work was paused and VRAM is being freed. When you are done
+> gaming, send `/gaming off` to resume.
 
 Nothing is lost: conversation state lives on disk, and after `/gaming off` every
 open session picks up on its next message. The model is reloaded automatically by
-the runtime supervisor on the first request.
+the runtime supervisor on the first request (same lazy path as the tray's auto-off).
 
 ## How it works
 
 - A `pre_llm_call` hook vetoes calls that target a model staged on the local
   llama.cpp router while gaming mode is ON. Calls for other models (e.g. a cloud
   provider) pass through untouched.
+- **In-flight turn stop (Hermes 1.0.0).** `/gaming on` (and the `gaming` tool)
+  find the caller's running agent in the in-process gateway's session map
+  (by session key, and by session id as a fallback — the key format is an
+  internal detail) and, when its model is one of the local router's models,
+  request the same hard interrupt the Stop button uses. The agent loop then
+  stops after the current tool call, marks the turn interrupted (the context is
+  kept, exactly like a Stop press), and the unload proceeds. Cloud-model turns
+  are never interrupted. The command is registered with
+  `busy_policy="dispatch"` so it runs while a turn is in flight (gateways
+  without that option still load it; the command then simply queues until the
+  turn ends, as before).
 - Unloading uses the router's own HTTP API (`POST /models/unload`) — the same
   mechanism Hermes' local-runtime supervisor uses — with a busy probe
   (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
@@ -71,6 +113,35 @@ the runtime supervisor on the first request.
   > and the state flips correctly — only the message is invisible. Send
   > `/gaming on` from Telegram or the Web UI to receive the notification there.
 
+## Dashboard badge (web UI)
+
+The web dashboard shows a minimal **🎮 ON / 🎮 OFF** pill in the
+header-right, before the theme/language switchers — the same data
+`/gaming status` shows. Hovering (or focusing with the keyboard) opens a
+tooltip with the mode start, the VRAM/RAM counters, the loaded model and
+its state (in VRAM / unloaded), and the auto-off schedule with the time
+left until the next deadline.
+
+- **How it works:** `dashboard/dist/index.js` (a hand-written IIFE, no
+  build step) registers a component in the `header-right` shell slot and
+  polls `GET /api/plugins/gaming-mode/status` every 5 s. That route
+  (`dashboard/plugin_api.py`) is mounted by the dashboard under
+  `/api/plugins/<plugin>/` and answers with exactly what
+  `gaming/dashboard_status.py` computes from the same persisted state and
+  the same `vram.report()` probes the chat command uses — the badge
+  always matches `/gaming status`, including the auto-off deadline the
+  daily loop fires on.
+- **Read-only.** The route only reads state and memory counters. While
+  the API is unreachable (plugin disabled, old dashboard build without
+  the plugin API) the badge simply does not render — the header stays
+  clean, the chat side is unaffected.
+- **Labels.** The badge and tooltip use short English technical labels
+  (ON/OFF, VRAM, RAM, Model, Auto-off): the chat i18n catalog is
+  server-side and does not reach the client.
+- **Verification (v0.2.0):** the payload is unit-tested (72 tests,
+  `tests/test_dashboard_status.py`); the route and the hover tooltip were
+  verified live against the running dashboard (Linux, AMD GPU path).
+
 ## Disclosures
 
 - **Local reads only.** The plugin reads Hermes' managed llama.cpp endpoint
@@ -97,9 +168,11 @@ the runtime supervisor on the first request.
 ## Requirements
 
 - Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
-  exist under your profile's `runtimes/llamacpp/`).
-- Windows and multi-GPU setups work unchanged: the plugin only talks to the
-  router's HTTP API. Memory counters in `status` are probed best-effort: GPU via `nvidia-smi`
+  exist under your profile's `runtimes/llamacpp/`). The in-flight turn stop
+  needs Hermes 1.0.0 (in-process agent-interrupt API); on older versions the
+  plugin falls back to pausing at the turn boundary (see above).
+- Multi-GPU and Windows are supported via the same router API; memory
+  counters in `status` probe best-effort: GPU via `nvidia-smi`
   (Linux/Windows) or `rocm-smi` / `/sys/class/drm` (AMD, Linux), system RAM
   via `free`/`/proc/meminfo` (Linux), `memory_pressure`/`vm_stat` (macOS), or
   PowerShell (Windows). On integrated GPUs — and on AMD on Windows, where no
@@ -108,12 +181,14 @@ the runtime supervisor on the first request.
   `/sys/class/drm` layouts are unit-tested; the AMD GPU + system RAM
   combination was verified live on an RX 9070 (Linux 7.x). Not yet verified
   live: the `nvidia-smi` path, the macOS path, and the Windows path.
+  Dashboard badge (v0.2.0): payload unit-tested; route + hover tooltip
+  verified live on Linux (AMD `/sys/class/drm` counters).
 
 ## Install
 
 ```bash
 hermes plugins install https://github.com/Essemito2/gaming-mode
-hermes gateway restart
+hermes gateway restart   # or `hermes restart` in the CLI
 ```
 
 Verify with `/gaming status` (works with the plugin enabled even while OFF —
@@ -128,7 +203,9 @@ hermes plugins install .            # local install for testing
 ```
 
 The core (`gaming/core.py`) has zero Hermes imports: it is tested with a stub
-router and a dict-backed state.
+router and a dict-backed state. `gaming/dashboard_status.py` (the badge
+payload) is equally hermes-free and covered by
+`tests/test_dashboard_status.py`.
 
 ## Language (i18n)
 
@@ -144,7 +221,7 @@ fallbacks — so setting `display.language` to any of them is enough to get
 `/gaming` messages in that language. `en` is the built-in base, no file.
 Every catalog was exercised through the real `t()` path for all keys (zero
 fallbacks at runtime), and all 16 catalogs were string-by-string reviewed
-(2026-12; 20 corrections across de/ar/ga/hu/ja/zh-hant). `{since}` renders
+(2026-12, 19 corrections across ar/ga/hu/ja/zh-hant). `{since}` renders as
 an English relative string by design (no i18n framework). Report anything
 that reads wrong in a language you use.
 
@@ -154,11 +231,21 @@ per key:
 
 ```json
 // locales/it.json
-{ "off_already": "La modalità gaming è già OFF." }
+{ "off_already": "Modalità gaming già spenta." }
 ```
 
 See [locales/README.md](locales/README.md) for the full convention.
 
+## Relationship to hermes-gaming-tray
+
+This plugin is the *agent-side* companion of the `hermes-gaming-tray` KDE
+plasmoid. The tray gives you the desktop UX (double-click icon, settings,
+notifications); the plugin gives you the same workflow from chat and to the
+agent itself. They can coexist (the tray keeps its own state), or you can run
+the tray only as the status/notify surface and drive everything from chat.
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Derived conceptually from `hermes-gaming-tray`
+(itself derived from Scriptinator, © tubbadu, GPL-3.0-or-later); no code was
+copied from the GPL project, only the workflow.

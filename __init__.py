@@ -7,6 +7,10 @@ any surface):
     gaming off    resume (sessions continue; model reloads on first request)
     gaming status live snapshot
     gaming auto   show/set daily auto-off (``auto <hour>`` / ``auto off``)
+
+On Hermes 1.0.0, ``on`` first stops the running local-model turn of the
+calling chat with the Stop-button hard interrupt: the work is paused (not
+lost) and resumes when you send the next message in that chat.
 """
 from __future__ import annotations
 
@@ -72,12 +76,25 @@ def register(ctx):
         description=_DESCRIPTION,
         emoji="\U0001f3ae",
     )
-    ctx.register_command(
-        "gaming",
-        core.handle_command,
-        description="Gaming mode: /gaming on | off | status | auto [HH[:MM]] | auto off",
-        args_hint="on|off|status|auto [HH[:MM]]",
-    )
+    # ``busy_policy="dispatch"`` lets /gaming on run while a turn is still
+    # running (the default policy holds the command until the turn ends —
+    # exactly the case that needs the new in-flight stop). Gateways without
+    # this kwarg still load; the command just queues like before.
+    try:
+        ctx.register_command(
+            "gaming",
+            core.handle_command,
+            description="Gaming mode: /gaming on | off | status | auto [HH[:MM]] | auto off",
+            args_hint="on|off|status|auto [HH[:MM]]",
+            busy_policy="dispatch",
+        )
+    except TypeError:
+        ctx.register_command(
+            "gaming",
+            core.handle_command,
+            description="Gaming mode: /gaming on | off | status | auto [HH[:MM]] | auto off",
+            args_hint="on|off|status|auto [HH[:MM]]",
+        )
     ctx.register_hook("pre_llm_call", core.hook_pre_llm_call)
 
     core.recover_on_load()

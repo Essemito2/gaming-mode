@@ -5,6 +5,7 @@ state, so the whole plugin logic is exercised without any Hermes import.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -748,6 +749,244 @@ class TestRamProbes(unittest.TestCase):
         self.assertEqual(vram._human_kb(512), "512 KiB")
         self.assertEqual(vram._human_kb(8388608), "8.0 GiB")
         self.assertEqual(vram._human_kb(3 * 1024 ** 3), "3.0 TiB")
+
+
+class TestInFlightStop(PluginBase):
+    """v0.3.0 / Hermes 1.0.0: ``on`` stops the caller's running *local-model*
+    turn with the same hard interrupt the Stop button uses (paused, not lost),
+    before unloading. Cloud-model turns are never interrupted."""
+
+    class FakeRunner:
+        def __init__(self):
+            self._agents = {}
+            self.sentinel = object()
+
+        @property
+        def _running_agents(self):
+            return self._agents
+
+        def _running_agent_items(self):
+            return list(self._agents.items())
+
+    class FakeAgent:
+        def __init__(self, model, session_id=None):
+            self.model = model
+            self.session_id = session_id
+            self.interrupts = []
+            self._on_stop = None
+
+        def hard_interrupt(self, message=None):
+            self.interrupts.append(message)
+            if self._on_stop is not None:
+                self._on_stop()
+
+    @contextlib.contextmanager
+    def _fake_gateway(self, runner):
+        import types
+        pkg = types.ModuleType("gateway")
+        run = types.ModuleType("gateway.run")
+        # the live-runner reference the core resolves through (gateway.run
+        # sets it to a weakref of the runner when the gateway starts)
+        run._gateway_runner_ref = lambda: runner
+        run._AGENT_PENDING_SENTINEL = runner.sentinel
+        pkg.run = run
+        saved = {name: sys.modules.get(name) for name in ("gateway", "gateway.run")}
+        sys.modules["gateway"] = pkg
+        sys.modules["gateway.run"] = run
+        try:
+            yield
+        finally:
+            for name, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = mod
+
+    def _gm(self, spawn_inline=True):
+        spawn = (lambda fn, name: fn()) if spawn_inline else None
+        return core.GamingMode(state=FakeState(), server_info_path=self.json_path,
+                               spawn=spawn)
+
+    def _gm_with_models(self):
+        gm = self._gm()
+        gm._set("models", ["TestModel-7B"])
+        return gm
+
+    def test_local_turn_running_no_gateway(self):
+        gm = self._gm_with_models()
+        # no fake gateway: _gateway_runner() must return None -> not running
+        with unittest.mock.patch.object(core, "_gateway_runner", return_value=None):
+            self.assertFalse(gm._local_turn_running())
+
+    def test_local_turn_running_by_agent_model(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        with self._fake_gateway(runner):
+            self.assertFalse(gm._local_turn_running())
+            agent = self.FakeAgent("TestModel-7B")
+            runner._agents["telegram:1:main"] = agent
+            self.assertTrue(gm._local_turn_running())
+            # cloud-model turn: no VRAM at stake
+            runner._agents.clear()
+            runner._agents["telegram:2:main"] = self.FakeAgent("claude-sonnet-4")
+            self.assertFalse(gm._local_turn_running())
+            # None agents are skipped
+            runner._agents.clear()
+            runner._agents["telegram:3:main"] = None
+            self.assertFalse(gm._local_turn_running())
+
+    def test_local_turn_running_pending_counts(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        with self._fake_gateway(runner):
+            runner._agents["telegram:4:main"] = runner.sentinel
+            self.assertTrue(gm._local_turn_running())
+
+    def test_interrupt_session_without_ids_is_noop(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-x")
+        runner._agents["telegram:5:main"] = agent
+        with self._fake_gateway(runner):
+            self.assertIsNone(gm._interrupt_session({}))
+            self.assertIsNone(gm._interrupt_session({"other": "x"}))
+            self.assertEqual(agent.interrupts, [])
+
+    def test_interrupt_session_no_runner_is_noop(self):
+        gm = self._gm_with_models()
+        with unittest.mock.patch.object(core, "_gateway_runner", return_value=None):
+            self.assertIsNone(
+                gm._interrupt_session({"session_key": "telegram:6:main"}))
+
+    def test_interrupt_session_local_agent_by_key(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-1")
+        runner._agents["telegram:1:main"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session({"session_key": "telegram:1:main"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_local_agent_by_session_id(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        # the session map may key the agent by a detached "running" key
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-9")
+        runner._agents["detached:running:xyz"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session({"session_key": "telegram:9:main",
+                                          "session_id": "sid-9"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_cloud_agent_not_touched(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        agent = self.FakeAgent("claude-sonnet-4", session_id="sid-c")
+        runner._agents["telegram:7:main"] = agent
+        with self._fake_gateway(runner):
+            self.assertIsNone(gm._interrupt_session(
+                {"session_key": "telegram:7:main", "session_id": "sid-c"}))
+        self.assertEqual(agent.interrupts, [])
+
+    def test_interrupt_session_agent_without_interrupt_api(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        class NoABI:
+            model = "TestModel-7B"
+            session_id = "sid-n"
+        runner._agents["telegram:8:main"] = NoABI()
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session({"session_key": "telegram:8:main"})
+        self.assertIn("could not be stopped", note)
+
+    def test_interrupt_session_pending_adopts_then_stops(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        runner._agents["telegram:10:main"] = runner.sentinel
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-10")
+        threading.Timer(0.5, lambda: runner._agents.__setitem__("telegram:10:main", agent)).start()
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session({"session_key": "telegram:10:main"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_pending_never_adopts(self):
+        gm = self._gm_with_models()
+        runner = self.FakeRunner()
+        runner._agents["telegram:11:main"] = runner.sentinel
+        with unittest.mock.patch.object(core, "INTERRUPT_WAIT_S", 0.6), \
+             unittest.mock.patch.object(core, "INTERRUPT_POLL_S", 0.2):
+            with self._fake_gateway(runner):
+                self.assertIsNone(gm._interrupt_session(
+                    {"session_key": "telegram:11:main"}))
+
+    def test_op_on_stops_running_local_turn(self):
+        runner = self.FakeRunner()
+        key = "telegram:1:main"
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-1")
+        # the real gateway removes the agent once the interrupted turn ends;
+        # emulate that so the unload wait can see the session clear
+        agent._on_stop = lambda: runner._agents.pop(key, None)
+        runner._agents[key] = agent
+        gm = self._gm()
+        with self._fake_gateway(runner):
+            res = gm.op_on(kwargs={"session_key": key, "session_id": "sid-1"})
+        self.assertTrue(res["success"])
+        self.assertIn("stopped", res["message"])
+        self.assertTrue(gm.active)
+        self.assertEqual(len(agent.interrupts), 1)
+        self.assertTrue(self.wait_for(lambda: gm.unloaded),
+                        "model was never unloaded after the turn stop")
+        self.assertEqual(FakeRouter.unload_calls, 1)
+        self.assertEqual(gm._get("stopped_session_key"), key)
+        # off reports the paused chat
+        res2 = gm.op_off()
+        self.assertIn("telegram:1:main", res2["message"])
+        self.assertIsNone(gm._get("stopped_session_key"))
+
+    def test_op_on_keeps_cloud_turn(self):
+        runner = self.FakeRunner()
+        agent = self.FakeAgent("claude-sonnet-4", session_id="sid-c")
+        runner._agents["telegram:2:main"] = agent
+        gm = self._gm()
+        with self._fake_gateway(runner):
+            res = gm.op_on(kwargs={"session_key": "telegram:2:main",
+                                   "session_id": "sid-c"})
+        self.assertTrue(res["success"])
+        self.assertNotIn("stopped", res["message"])
+        self.assertEqual(agent.interrupts, [])
+        self.assertIsNone(gm._get("stopped_session_key"))
+        self.assertTrue(self.wait_for(lambda: gm.unloaded))
+
+    def test_op_on_without_gateway_keeps_old_behaviour(self):
+        gm = self._gm()
+        with unittest.mock.patch.object(core, "_gateway_runner", return_value=None):
+            res = gm.op_on(kwargs={"session_key": "telegram:3:main"})
+        self.assertTrue(res["success"])
+        self.assertNotIn("stopped", res["message"])
+        self.assertIsNone(gm._get("stopped_session_key"))
+
+    def test_interrupt_agent_tool_path(self):
+        gm = self._gm_with_models()
+        agent = self.FakeAgent("TestModel-7B")
+        note = gm._interrupt_agent(agent)
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+        # cloud-model agent: never stopped
+        cloud = self.FakeAgent("claude-sonnet-4")
+        self.assertIsNone(gm._interrupt_agent(cloud))
+        self.assertEqual(cloud.interrupts, [])
+        self.assertIsNone(gm._interrupt_agent(None))
+
+    def test_format_status_shows_paused_work(self):
+        gm = self._gm()
+        gm._set("stopped_session_key", "telegram:1:main")
+        out = gm.handle_command("status")
+        self.assertIn("telegram:1:main", out)
+        gm._set("stopped_session_key", None)
+        self.assertNotIn("telegram:1:main", gm.handle_command("status"))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,25 @@ Semantics
 Work pauses at the *turn* boundary: a running multi-step agent loop finishes
 its current step and is stopped at the next model call with a clear message.
 Nothing is lost; everything resumes after ``off``.
+
+Hermes 1.0.0: stopping in-flight work
+-------------------------------------
+Before, the unload waited on the router's busy flag alone, which is idle
+while a turn executes tools — the unload then landed mid-turn, the next
+model call reloaded the model immediately, and the turn ran slower with the
+model churning. On Hermes 1.0.0 the plugin instead:
+
+* ``on`` first stops the caller's running *local-model* turn with the same
+  hard interrupt the Stop button uses (``agent/interrupt_compat``): the work
+  is paused, not lost — the context stays and the next message in that chat
+  resumes it. Cloud-model turns are left alone (no VRAM at stake). The stop
+  needs the in-process gateway runner (``gateway.run._gateway_runner_ref``);
+  outside it (tests, a bare CLI) the plugin falls back to waiting the turn
+  out, which the unload now also does.
+* The unload additionally waits while *any* session has a local-model turn
+  running (``GatewayRunner._running_agents``), closing the window the router
+  busy flag cannot see.
+* ``off`` reports the paused work, if any, and how to resume it.
 """
 from __future__ import annotations
 
@@ -46,6 +65,9 @@ BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 TIMER_TICK_S = 15      # auto-off loop re-check interval (max sleep per iteration)
+# Hermes 1.0.0: stopping the caller's running turn (see module docstring).
+INTERRUPT_POLL_S = 0.4  # poll interval while a starting turn adopts its agent
+INTERRUPT_WAIT_S = 6.0  # max wait for a starting (pending) turn before giving up
 HOUR_RE = re.compile(r"^(0|[1-9]|[12]\d|3[01])$")
 TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")  # HH:MM (validated numerically below)
 
@@ -61,6 +83,22 @@ def _human_since(ts) -> str:
     if s < 86400:
         return f"{s // 3600} h {s % 3600 // 60} min ago"
     return f"{s // 86400} d ago"
+
+
+def _gateway_runner():
+    """The live in-process ``GatewayRunner`` (Hermes 1.0.0) or ``None``.
+
+    The plugin runs inside the gateway process, so this is the same object
+    the session machinery uses to track running agents. Outside the gateway
+    (unit tests, a bare CLI) it is ``None`` and the callers fall back to the
+    router-level busy wait only. The import is lazy and defensive so this
+    module stays importable without Hermes (tests).
+    """
+    try:
+        from gateway.run import _gateway_runner_ref
+        return _gateway_runner_ref()
+    except Exception:
+        return None
 
 
 class GamingMode:
@@ -163,7 +201,7 @@ class GamingMode:
         return server.server_info(self._info_path)
 
     # ---------------- operations ----------------
-    def op_on(self) -> dict:
+    def op_on(self, kwargs=None, caller_agent=None) -> dict:
         if self.active:
             return {"success": True, "message": i18n.t("on_already", since=self.since_str()),
                     "state": self._status()}
@@ -181,6 +219,18 @@ class GamingMode:
                       if (next((m["status"] for m in models if m.get("id") == i), None) or {}).get("value")
                       in (*server.RESIDENT, "sleeping")]
         self._set("models", ids)
+        # Hermes 1.0.0: stop the caller's running local-model turn *before*
+        # unloading, so the unload can never land mid-turn (which used to make
+        # the next model call reload the model immediately). Command path:
+        # ``kwargs`` carries the caller's session context; tool path:
+        # ``caller_agent`` is the agent invoking the tool (its own turn).
+        stop_note = None
+        if kwargs is not None:
+            stop_note = self._interrupt_session(kwargs)
+            if stop_note and isinstance(kwargs.get("session_key"), str):
+                self._set("stopped_session_key", kwargs["session_key"])
+        elif caller_agent is not None:
+            stop_note = self._interrupt_agent(caller_agent)
         if loaded_ids:
             self._set_active(True, unloaded=False, note="")
             self._background(self._ensure_unloaded, "gaming-mode-unload")
@@ -188,13 +238,20 @@ class GamingMode:
         else:
             self._set_active(True, unloaded=True, note="")
             message = i18n.t("on_ok_already_unloaded", models=", ".join(ids))
+        if stop_note:
+            message = stop_note + "\n" + message
         return {"success": True, "message": message, "state": self._status()}
 
     def op_off(self) -> dict:
         if not self.active:
             return {"success": True, "message": i18n.t("off_already")}
+        paused = self._get("stopped_session_key", None)
         self._set_active(False, unloaded=False, note="")
-        return {"success": True, "message": i18n.t("off_ok")}
+        self._set("stopped_session_key", None)
+        message = i18n.t("off_ok")
+        if isinstance(paused, str) and paused.strip():
+            message += "\n" + i18n.t("paused_work_line", chat=paused)
+        return {"success": True, "message": message}
 
     def op_status(self) -> dict:
         return {"success": True, "message": i18n.t("status_header"), "state": self._status()}
@@ -231,6 +288,9 @@ class GamingMode:
             "auto_off": "off" if self.auto_minutes is None else self._fmt_mm(self.auto_minutes),
             "note": self._get("note", "") or "",
         }
+        paused = self._get("stopped_session_key", None)
+        if isinstance(paused, str) and paused.strip():
+            st["paused_work"] = paused
         info = self._info()
         if not info:
             st["server"] = {"present": False}
@@ -289,6 +349,11 @@ class GamingMode:
                 except Exception:
                     busy = False
                 if not busy:
+                    # The router busy flag is idle while a turn executes
+                    # tools; a local-model turn still running would reload the
+                    # model the moment it is unloaded. Wait for those too.
+                    busy = self._local_turn_running()
+                if not busy:
                     break
                 if time.time() > deadline:
                     break
@@ -330,6 +395,137 @@ class GamingMode:
         except Exception as e:
             log.exception("gaming-mode: ensure_unloaded failed")
             self._set("note", f"unload problem: {e}")
+
+    # ---------------- in-flight turn stopping (Hermes 1.0.0) ----------------
+    def _interrupt_session(self, kwargs: dict) -> "str | None":
+        """Stop the caller's running *local-model* turn with the same hard
+        interrupt the Stop button uses (``agent.interrupt_compat``): paused,
+        not lost — the context stays and the next message in the chat resumes
+        it. Cloud-model turns are left alone (no VRAM at stake).
+
+        Returns the i18n stop note when a turn was stopped, the failure note
+        when a local-model turn was found but could not be interrupted (the
+        unload then simply waits it out), or ``None`` when nothing had to
+        stop (no running turn, no in-process gateway, or the turn is a
+        cloud-model one).
+        """
+        if not isinstance(kwargs, dict):
+            return None
+        _KEY = "session_key"
+        session_key = kwargs.get(_KEY)
+        if not isinstance(session_key, str) or not session_key.strip():
+            session_key = None
+        session_id = kwargs.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            session_id = None
+        if not session_key and not session_id:
+            return None
+
+        runner = _gateway_runner()
+        agents = getattr(runner, "_running_agents", None) if runner is not None else None
+        if not isinstance(agents, dict):
+            return None
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+
+        # The session map may key the running agent by the plain session key
+        # or by the detached "running" key; the exact format is an internal
+        # detail, so also scan for the caller's session id.
+        candidates: "list[str]" = []
+        if session_id:
+            for key, agent in list(agents.items()):
+                if getattr(agent, "session_id", None) == session_id:
+                    candidates.append(key)
+        if session_key not in candidates:
+            candidates.append(session_key)
+        candidates = list(dict.fromkeys(candidates))
+
+        local = {m.lower() for m in self.models}
+        deadline = time.time() + INTERRUPT_WAIT_S
+        for candidate in candidates:
+            agent = agents.get(candidate)
+            if agent is None:
+                continue
+            if agent is _AGENT_PENDING_SENTINEL:
+                # Turn claimed but not adopted yet: give it a few seconds to
+                # adopt so the interrupt lands on the real agent.
+                while time.time() < deadline:
+                    time.sleep(INTERRUPT_POLL_S)
+                    agent = agents.get(candidate)
+                    if agent is None or agent is not _AGENT_PENDING_SENTINEL:
+                        break
+                if agent is None or agent is _AGENT_PENDING_SENTINEL:
+                    # Still starting: _local_turn_running keeps the model
+                    # loaded until the turn ends; the veto blocks the next one.
+                    continue
+            m = getattr(agent, "model", None)
+            if not (isinstance(m, str) and m.lower() in local):
+                continue  # not a local-model turn: no VRAM at stake
+            try:
+                from agent.interrupt_compat import request_hard_interrupt
+                # the message becomes the user-visible stop banner;
+                # tool_reason tags tool-visible cancellation output
+                if request_hard_interrupt(agent, i18n.t("turn_stopped"),
+                                          tool_reason="gaming-mode"):
+                    log.info("gaming-mode: stopped running turn %s (model %s)",
+                             candidate, m)
+                    return i18n.t("turn_stopped")
+            except Exception:
+                log.exception("gaming-mode: interrupt of %s failed", candidate)
+            return i18n.t("turn_stop_failed")
+        return None
+
+    def _interrupt_agent(self, agent) -> "str | None":
+        """Tool path: the calling agent stops its own turn — it invoked the
+        tool, so stopping it is the requested behavior (the hard interrupt
+        lands right after the tool result is recorded). Only local-model
+        turns are stopped; see :meth:`_interrupt_session` for the contract."""
+        if agent is None:
+            return None
+        m = getattr(agent, "model", None)
+        if not (isinstance(m, str) and m.lower() in {x.lower() for x in self.models}):
+            return None
+        try:
+            from agent.interrupt_compat import request_hard_interrupt
+            if request_hard_interrupt(agent, i18n.t("turn_stopped"),
+                                      tool_reason="gaming-mode"):
+                log.info("gaming-mode: stop requested for the calling agent "
+                         "(model %s)", m)
+                return i18n.t("turn_stopped")
+        except Exception:
+            log.exception("gaming-mode: interrupt of the calling agent failed")
+        return i18n.t("turn_stop_failed")
+
+    def _local_turn_running(self) -> bool:
+        """True while any gateway session has a running (or starting) turn
+        whose agent targets a router model. The router busy flag alone cannot
+        see this: it is idle while the turn executes tools, and unloading in
+        that window makes the next model call reload the model. The check is
+        conservative — a starting (pending) turn counts because its model is
+        not known yet; the UNLOAD_WAIT_S deadline bounds the wait."""
+        runner = _gateway_runner()
+        if runner is None:
+            return False
+        try:
+            items = runner._running_agent_items()
+        except Exception:
+            return False
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+        local = {m.lower() for m in self.models}
+        for _key, agent in items:
+            if agent is None:
+                continue
+            if agent is _AGENT_PENDING_SENTINEL:
+                return True
+            m = getattr(agent, "model", None)
+            if isinstance(m, str) and m.lower() in local:
+                return True
+        return False
 
     # ---------------- daily auto-off ----------------
     def _start_timer(self) -> None:
@@ -494,10 +690,14 @@ class GamingMode:
 
     # ---------------- adapters (tool / slash command) ----------------
     def _run(self, cmd: str, hour: int | None = None, minute: int | None = None,
-             disable: bool = False) -> dict:
+             disable: bool = False, on_kwargs: dict | None = None,
+             on_agent=None) -> dict:
         try:
             if cmd == "on":
-                return self.op_on()
+                # ``on_kwargs`` (command path): the caller's session context,
+                # used to stop its running local-model turn before unloading
+                # (Hermes 1.0.0). ``on_agent`` (tool path): the calling agent.
+                return self.op_on(kwargs=on_kwargs, caller_agent=on_agent)
             if cmd == "off":
                 return self.op_off()
             if cmd == "status":
@@ -530,7 +730,11 @@ class GamingMode:
                 return json.dumps({"success": False, "error": "hour must be between 0 and 23"})
             if minute is not None and not 0 <= minute <= 59:
                 return json.dumps({"success": False, "error": "minute must be between 0 and 59"})
-        return json.dumps(self._run(cmd, hour=hour, minute=minute))
+        # Tool path: the dispatch kwargs carry the caller's session id, which
+        # _interrupt_session uses to find (and stop) the calling agent's own
+        # running local-model turn, if any.
+        return json.dumps(self._run(cmd, hour=hour, minute=minute,
+                                    on_kwargs=kwargs or None))
 
     def handle_command(self, raw_args: str, **kwargs) -> str:
         """Slash-command handler (``/gaming ...``); no LLM involved, so it works
@@ -540,7 +744,7 @@ class GamingMode:
             return i18n.t("cmd_help")
         cmd = parts[0].lower()
         if cmd in ("on", "off", "status"):
-            res = self._run(cmd)
+            res = self._run(cmd, on_kwargs=kwargs)
             if cmd == "on" and res.get("success"):
                 # v0.1.4: remember this chat as the auto-off notification target
                 self._record_notify_target(kwargs)
@@ -582,4 +786,6 @@ class GamingMode:
         return (f"mode: {'ON' if st['active'] else 'off'} | unloaded: {st['unloaded']} | "
                 f"since: {st['since']} | auto-off: {st['auto_off']} | {srv} | "
                 f"models: {models} | " + (", ".join(bits) if bits else "memory: n/a")
-                + (f" | note: {st['note']}" if st.get("note") else ""))
+                + (f" | note: {st['note']}" if st.get("note") else "")
+                + (f" | " + i18n.t("paused_work_line", chat=st["paused_work"])
+                   if st.get("paused_work") else ""))

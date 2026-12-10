@@ -9,7 +9,7 @@ Adding a language
 Drop one JSON catalog in the plugin's ``locales/`` directory — no code
 changes, no change to ``_M``:
 
-    locales/it.json  ->  {"off_already": "La modalità gaming è già OFF."}
+    locales/it.json  ->  {"off_already": "Modalità gaming già spenta."}
 
 Only the keys you want to override are needed; a missing key (or a missing
 file) falls back to English per key. Placeholders must match the English
@@ -64,6 +64,17 @@ _M = {
         "request."
     ),
     "off_already": "Gaming mode is already OFF.",
+    "turn_stopped": (
+        "\u23f9 In-flight work was stopped \u2014 paused, context preserved. It resumes "
+        "when you send a message in this chat."
+    ),
+    "turn_stop_failed": (
+        "\u26a0 A running work could not be stopped; the model will be unloaded "
+        "when the turn ends on its own."
+    ),
+    "paused_work_line": (
+        "Paused work in {chat} \u2014 send a message in that chat to resume it."
+    ),
     "auto_set": "Auto-off set: gaming mode turns itself off every day at {time} (local time).",
     "auto_disabled": "Auto-off disabled.",
     "auto_status": "Auto-off: {value}.",

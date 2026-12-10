@@ -1,0 +1,14 @@
+{
+  "name": "gaming-mode",
+  "label": "Gaming Mode",
+  "description": "Compact gaming-mode status badge in the dashboard switcher row: on/off at a glance, VRAM and auto-off details on hover.",
+  "icon": "Zap",
+  "version": "0.2.0",
+  "tab": {
+    "path": "/gaming-mode",
+    "hidden": true
+  },
+  "slots": ["header-right"],
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}
