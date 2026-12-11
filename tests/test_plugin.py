@@ -780,6 +780,38 @@ class TestInFlightStop(PluginBase):
             if self._on_stop is not None:
                 self._on_stop()
 
+    class RefactoredRunner:
+        """Mimics the refactored Hermes 1.0.0 runner (SessionState): the
+        ``_running_agents`` attribute is a dict-*like* view that is NOT a
+        ``dict`` (a ``SessionFieldView`` with ``__slots__``), and the live
+        pairs only come from ``_running_agent_items()``. This is the v0.3.2
+        regression seam: the old ``isinstance(agents, dict)`` check silently
+        no-opped against exactly this shape while the dict-based fakes kept
+        passing."""
+
+        class _View:
+            __slots__ = ("_runner",)
+
+            def __init__(self, runner):
+                self._runner = runner
+
+            def __getitem__(self, key):
+                return self._runner._agents[key]
+
+            def __contains__(self, key):
+                return key in self._runner._agents
+
+        def __init__(self):
+            self._agents = {}
+            self.sentinel = object()
+
+        @property
+        def _running_agents(self):
+            return self._View(self)
+
+        def _running_agent_items(self):
+            return list(self._agents.items())
+
     @contextlib.contextmanager
     def _fake_gateway(self, runner):
         import types
@@ -987,6 +1019,57 @@ class TestInFlightStop(PluginBase):
         self.assertIn("telegram:1:main", out)
         gm._set("stopped_session_key", None)
         self.assertNotIn("telegram:1:main", gm.handle_command("status"))
+
+    # v0.3.2: the refactored 1.0.0 runner exposes a dict-like (non-dict)
+    # ``_running_agents`` view; the in-flight stop must work through
+    # ``_running_agent_items()`` against exactly that shape.
+    def test_interrupt_session_refactored_runner_by_key(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r1")
+        runner._agents["agent:main:local:dm:x"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:local:dm:x", "session_id": "sid-r1"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_refactored_runner_by_session_id(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        # the session map may key the agent by a detached "running" key
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r2")
+        runner._agents["detached:running:xyz"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:telegram:dm:1", "session_id": "sid-r2"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_refactored_runner_pending_adopts(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        runner._agents["agent:main:local:dm:p"] = runner.sentinel
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r3")
+        threading.Timer(0.5, lambda: runner._agents.__setitem__("agent:main:local:dm:p", agent)).start()
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:local:dm:p", "session_id": "sid-r3"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_local_turn_running_refactored_runner(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        with self._fake_gateway(runner):
+            self.assertFalse(gm._local_turn_running())
+            runner._agents["k1"] = self.FakeAgent("TestModel-7B")
+            self.assertTrue(gm._local_turn_running())
+            runner._agents["k1"] = runner.sentinel
+            self.assertTrue(gm._local_turn_running())
+            runner._agents["k2"] = self.FakeAgent("claude-sonnet-4")
+            runner._agents.pop("k1")
+            self.assertFalse(gm._local_turn_running())
 
 
 class TestAutoResume(PluginBase):

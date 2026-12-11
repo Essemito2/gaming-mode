@@ -44,7 +44,8 @@ model churning. On Hermes 1.0.0 the plugin instead:
   outside it (tests, a bare CLI) the plugin falls back to waiting the turn
   out, which the unload now also does.
 * The unload additionally waits while *any* session has a local-model turn
-  running (``GatewayRunner._running_agents``), closing the window the router
+  running (``GatewayRunner._running_agent_items()``; the legacy
+  ``_running_agents`` dict on older builds), closing the window the router
   busy flag cannot see.
 * ``off`` reports the paused work, if any, and how to resume it.
 """
@@ -331,12 +332,8 @@ class GamingMode:
         not. Without a visible gateway runner (tests, a bare CLI) the answer
         is ``False`` — the injection then proceeds and, worst case, produces
         one harmless "nothing to resume" turn."""
-        runner = _gateway_runner()
-        if runner is None:
-            return False
-        try:
-            items = runner._running_agent_items()
-        except Exception:
+        items = self._running_items()
+        if items is None:
             return False
         key = entry.get("key")
         sid = entry.get("id")
@@ -565,6 +562,32 @@ class GamingMode:
             self._set("note", f"unload problem: {e}")
 
     # ---------------- in-flight turn stopping (Hermes 1.0.0) ----------------
+    def _running_items(self) -> "list | None":
+        """Live ``(key, agent)`` pairs for sessions with a running turn
+        (incl. pending sentinels), or ``None`` when no in-process gateway is
+        visible (unit tests, a bare CLI) or no usable runner API exists.
+
+        Prefers the current runner API (``_running_agent_items()``) and falls
+        back to the legacy ``_running_agents`` dict on older Hermes builds.
+        On the refactored 1.0.0 runner that attribute is a dict-*like*
+        ``SessionFieldView`` (not a ``dict``), so an ``isinstance(dict)``
+        check alone silently no-ops — that is what killed the in-flight stop
+        in v0.3.0 (fixed v0.3.2).
+        """
+        runner = _gateway_runner()
+        if runner is None:
+            return None
+        try:
+            items = runner._running_agent_items()
+            if isinstance(items, list):
+                return items
+        except Exception:
+            pass
+        agents = getattr(runner, "_running_agents", None)
+        if isinstance(agents, dict):
+            return list(agents.items())
+        return None
+
     def _interrupt_session(self, kwargs: dict) -> "str | None":
         """Stop the caller's running *local-model* turn with the same hard
         interrupt the Stop button uses (``agent.interrupt_compat``): paused,
@@ -589,9 +612,8 @@ class GamingMode:
         if not session_key and not session_id:
             return None
 
-        runner = _gateway_runner()
-        agents = getattr(runner, "_running_agents", None) if runner is not None else None
-        if not isinstance(agents, dict):
+        items = self._running_items()
+        if items is None:
             return None
         try:
             from gateway.run import _AGENT_PENDING_SENTINEL
@@ -601,9 +623,10 @@ class GamingMode:
         # The session map may key the running agent by the plain session key
         # or by the detached "running" key; the exact format is an internal
         # detail, so also scan for the caller's session id.
+        by_key = {key: agent for key, agent in items}
         candidates: "list[str]" = []
         if session_id:
-            for key, agent in list(agents.items()):
+            for key, agent in items:
                 if getattr(agent, "session_id", None) == session_id:
                     candidates.append(key)
         if session_key not in candidates:
@@ -613,7 +636,7 @@ class GamingMode:
         local = {m.lower() for m in self.models}
         deadline = time.time() + INTERRUPT_WAIT_S
         for candidate in candidates:
-            agent = agents.get(candidate)
+            agent = by_key.get(candidate)
             if agent is None:
                 continue
             if agent is _AGENT_PENDING_SENTINEL:
@@ -621,7 +644,7 @@ class GamingMode:
                 # adopt so the interrupt lands on the real agent.
                 while time.time() < deadline:
                     time.sleep(INTERRUPT_POLL_S)
-                    agent = agents.get(candidate)
+                    agent = {k: a for k, a in (self._running_items() or [])}.get(candidate)
                     if agent is None or agent is not _AGENT_PENDING_SENTINEL:
                         break
                 if agent is None or agent is _AGENT_PENDING_SENTINEL:
@@ -676,9 +699,8 @@ class GamingMode:
         runner = _gateway_runner()
         if runner is None:
             return False
-        try:
-            items = runner._running_agent_items()
-        except Exception:
+        items = self._running_items()
+        if items is None:
             return False
         try:
             from gateway.run import _AGENT_PENDING_SENTINEL

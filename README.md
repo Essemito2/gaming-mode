@@ -199,6 +199,11 @@ left until the next deadline.
   Auto-resume (v0.3.1): unit-tested (paused-session state, legacy single-key
   migration, resume/skip/denied paths); the live E2E (on mid-turn, off,
   resumed turn arriving in the chat) is still to be verified.
+  In-flight turn stop (v0.3.0, fixed v0.3.2): unit-tested against the
+  refactored 1.0.0 runner shape (the `_running_agents` attribute is a
+  dict-like non-dict view; the stop resolves through
+  `_running_agent_items()`); the live E2E (on mid-turn stops the turn,
+  clean unload, off auto-resumes) is still to be verified.
 
 ## Install
 
