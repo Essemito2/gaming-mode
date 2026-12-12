@@ -36,10 +36,11 @@ while a turn executes tools — the unload then landed mid-turn, the next
 model call reloaded the model immediately, and the turn ran slower with the
 model churning. On Hermes 1.0.0 the plugin instead:
 
-* ``on`` first stops the caller's running *local-model* turn with the same
-  hard interrupt the Stop button uses (``agent/interrupt_compat``): the work
-  is paused, not lost — the context stays and the next message in that chat
-  resumes it. Cloud-model turns are left alone (no VRAM at stake). The stop
+* ``on`` stops every running *local-model* turn — all chats, not just the
+  caller's (v0.4.0) — with the same hard interrupt the Stop button uses
+  (``agent/interrupt_compat``): the work is paused, not lost — the context
+  stays and each paused chat auto-resumes on ``off`` (or on its next
+  message). Cloud-model turns are left alone (no VRAM at stake). The stop
   needs the in-process gateway runner (``gateway.run._gateway_runner_ref``);
   outside it (tests, a bare CLI) the plugin falls back to waiting the turn
   out, which the unload now also does.
@@ -62,17 +63,15 @@ from . import i18n, server, vram
 
 log = logging.getLogger("gaming_mode")
 
-# v0.1.4: after an auto-off, the status command is injected into the chat that
-# sent /gaming on (slash dispatch: no LLM turn, no model load). Timing knobs.
-NOTIFY_STATUS_CMD = "/gaming status"
-NOTIFY_TIMER_WAIT_S = 1.0     # timer path: short settle after the fire
-NOTIFY_BOOT_WAIT_S = 10.0     # boot catch-up: wait for inbound gateway readiness
-NOTIFY_RETRY_WAIT_S = 15.0    # one retry after a rejection (readiness races)
-
 BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 TIMER_TICK_S = 15      # auto-off loop re-check interval (max sleep per iteration)
+# v0.3.1: auto-resume injection settle/retry (the boot catch-up fires at plugin
+# load, before inbound is ready; one retry after a rejection for readiness races).
+RESUME_TIMER_WAIT_S = 1.0   # timer path: short settle after the fire
+RESUME_BOOT_WAIT_S = 10.0   # boot catch-up: wait for inbound gateway readiness
+RESUME_RETRY_WAIT_S = 15.0  # one retry after a rejection
 # Hermes 1.0.0: stopping the caller's running turn (see module docstring).
 INTERRUPT_POLL_S = 0.4  # poll interval while a starting turn adopts its agent
 INTERRUPT_WAIT_S = 6.0  # max wait for a starting (pending) turn before giving up
@@ -118,10 +117,10 @@ class GamingMode:
                       defaults to a daemon thread.
         :param server_info_path: override path of the runtime's ``server.json``
                       (tests point this at a fixture).
-        :param ctx: the plugin context from ``register()``; lets background
-                      threads (auto-off timer, boot catch-up) inject the status
-                      command into the chat that sent ``/gaming on`` (v0.1.4).
-                      ``None`` in standalone/test use.
+        :param ctx: the plugin context from ``register()``; lets ``off`` and
+                      the background auto-off path inject the continue message
+                      into the paused chats (v0.3.1+). ``None`` in
+                      standalone/test use.
         """
         self._st = state
         self._spawn = spawn
@@ -148,13 +147,6 @@ class GamingMode:
     @property
     def unloaded(self) -> bool:
         return bool(self._get("unloaded", False))
-
-    @property
-    def notify_session_key(self) -> str | None:
-        """Session key of the chat that sent ``/gaming on`` (v0.1.4): the
-        auto-off notification target, or ``None`` when nothing is recorded."""
-        v = self._get("notify_session_key", None)
-        return v if isinstance(v, str) and v.strip() else None
 
     @property
     def paused_sessions(self) -> list:
@@ -294,6 +286,19 @@ class GamingMode:
                 self._record_paused(kwargs["session_key"], kwargs.get("session_id"))
         elif caller_agent is not None:
             stop_note = self._interrupt_agent(caller_agent)
+        # v0.4.0: stop the OTHER chats running on the local model too, so one
+        # ``on`` pauses the whole local workload; each stopped session is
+        # recorded and auto-resumes on ``off``.
+        exclude_keys = set()
+        exclude_ids = set()
+        if isinstance(kwargs, dict):
+            k = kwargs.get("session_key")
+            if isinstance(k, str) and k.strip():
+                exclude_keys.add(k.strip())
+            sid = kwargs.get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                exclude_ids.add(sid.strip())
+        stopped_others = self._stop_all_local_turns(exclude_keys, exclude_ids)
         if loaded_ids:
             self._set_active(True, unloaded=False, note="")
             self._background(self._ensure_unloaded, "gaming-mode-unload")
@@ -301,6 +306,13 @@ class GamingMode:
         else:
             self._set_active(True, unloaded=True, note="")
             message = i18n.t("on_ok_already_unloaded", models=", ".join(ids))
+        if stopped_others:
+            if len(stopped_others) == 1:
+                paused_msg = i18n.t("on_paused_one", chat=stopped_others[0])
+            else:
+                paused_msg = i18n.t("on_paused_many", n=len(stopped_others),
+                                    chats=", ".join(stopped_others))
+            message = paused_msg + "\n" + message
         if stop_note:
             message = stop_note + "\n" + message
         return {"success": True, "message": message, "state": self._status()}
@@ -392,23 +404,23 @@ class GamingMode:
     def _resume_paused_background(self, source: str) -> None:
         """Auto-off path (timer / boot catch-up): resume the paused work in a
         background thread after a short settle — the boot catch-up fires at
-        plugin load, before inbound is ready (same pattern as
-        ``_notify_auto_off``). One retry for rejected injections. The paused
-        list is captured and cleared up front so a re-entry cannot double-
-        inject; ``_resume_paused`` skips sessions that resumed in the meantime.
+        plugin load, before inbound is ready. One retry for rejected
+        injections. The paused list is captured and cleared up front so a
+        re-entry cannot double-inject; ``_resume_paused`` skips sessions that
+        resumed in the meantime.
         """
         paused = self.paused_sessions
         if not paused:
             return
         self._clear_paused()
-        wait_s = NOTIFY_BOOT_WAIT_S if source == "catchup" else NOTIFY_TIMER_WAIT_S
+        wait_s = RESUME_BOOT_WAIT_S if source == "catchup" else RESUME_TIMER_WAIT_S
 
         def _deliver():
             if wait_s:
                 time.sleep(wait_s)
             resumed, skipped, denied = self._resume_paused(paused, source=source)
             if denied:
-                time.sleep(NOTIFY_RETRY_WAIT_S)
+                time.sleep(RESUME_RETRY_WAIT_S)
                 retried, _sk2, denied2 = self._resume_paused(
                     [e for e in paused if e["key"] in set(denied)], source=source)
                 log.info("gaming-mode: auto-resume (%s): retry resumed %d, "
@@ -689,6 +701,51 @@ class GamingMode:
             log.exception("gaming-mode: interrupt of the calling agent failed")
         return i18n.t("turn_stop_failed")
 
+    def _stop_all_local_turns(self, exclude_keys: set,
+                              exclude_ids: set) -> "list[str]":
+        """v0.4.0: stop every running local-model turn *other* than the
+        caller's session (identified by the keys/ids in ``exclude_*`` — the
+        caller was already handled by :meth:`_interrupt_session`). Each
+        stopped session is recorded in ``stopped_sessions`` so ``off``
+        auto-resumes it — one ``on`` pauses the whole local workload.
+        Cloud-model turns and pending (starting) turns are left alone: the
+        unload's busy-wait bounds them out. Never fatal: a missing runner
+        (tests, a bare CLI) or any error returns whatever could be stopped.
+
+        Returns the session keys of the sessions that were stopped.
+        """
+        stopped = []
+        items = self._running_items()
+        if not items:
+            return stopped
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+        local = {m.lower() for m in self.models}
+        turn_stopped = i18n.t("turn_stopped")
+        try:
+            for key, agent in items:
+                if not isinstance(key, str) or not key.strip():
+                    continue
+                if key.strip() in exclude_keys:
+                    continue
+                if agent is None or agent is _AGENT_PENDING_SENTINEL:
+                    continue  # starting turn: the busy-wait lets it run out
+                sid = getattr(agent, "session_id", None)
+                if isinstance(sid, str) and sid.strip() in exclude_ids:
+                    continue  # the caller's own turn under a detached key
+                m = getattr(agent, "model", None)
+                if not (isinstance(m, str) and m.lower() in local):
+                    continue  # cloud-model turn: no VRAM at stake
+                if self._interrupt_agent(agent) == turn_stopped:
+                    stopped.append(key.strip())
+                    self._record_paused(key.strip(), sid)
+        except Exception:
+            log.exception("gaming-mode: stop-all-local failed; %d stopped so far",
+                          len(stopped))
+        return stopped
+
     def _local_turn_running(self) -> bool:
         """True while any gateway session has a running (or starting) turn
         whose agent targets a router model. The router busy flag alone cannot
@@ -750,7 +807,6 @@ class GamingMode:
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
                 self._resume_paused_background("timer")
-                self._notify_auto_off("timer")
                 continue
             time.sleep(min(TIMER_TICK_S, max(1.0, (target - now).total_seconds())))
 
@@ -795,6 +851,10 @@ class GamingMode:
         catch-up runs *before* the timer is armed so it always wins the race and
         sets its own note; the armed loop then idles until the mode is on again."""
         try:
+            # v0.4.0: the v0.1.4 auto-off notification is gone — drop its
+            # legacy state so the store stays clean
+            self._set("notify_session_key", None)
+            self._set("notify_platform", None)
             if self.active:
                 if self._catchup_auto_off():
                     self._start_timer()  # re-arm for future sessions; idles now
@@ -822,63 +882,8 @@ class GamingMode:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
             self._resume_paused_background("catchup")
-            self._notify_auto_off("catchup")
             return True
         return False
-
-    # ---------------- auto-off notification (v0.1.4) ----------------
-    def _record_notify_target(self, kwargs: dict) -> None:
-        """Persist the session that sent ``/gaming on`` as the auto-off
-        notification target. The dispatch passes the same context kwargs on
-        every surface (Telegram, Web UI, TUI); a missing key is a no-op."""
-        key = kwargs.get("session_key") if isinstance(kwargs, dict) else None
-        if not isinstance(key, str) or not key.strip():
-            return
-        self._set("notify_session_key", key)
-        plat = kwargs.get("platform")
-        if plat:
-            self._set("notify_platform", str(plat))
-        log.info("gaming-mode: auto-off notification target -> platform %s", plat or "?")
-
-    def _notify_auto_off(self, source: str) -> None:
-        """After an auto-off, inject the status command into the chat that sent
-        ``/gaming on``. It is a slash dispatch: no LLM turn, no model load, on
-        whatever surface the chat lives on. Never fatal: no registered target
-        or a rejected injection is logged, not raised."""
-        key = self.notify_session_key
-        if not key or self._ctx is None:
-            log.info("gaming-mode: auto-off (%s): no chat notification "
-                     "(no target registered or no host)", source)
-            return
-        plat = self._get("notify_platform") or "?"
-        # The boot catch-up fires at plugin load, before inbound is ready: give
-        # the gateway a moment. The timer path fires in a live gateway: settle
-        # only briefly.
-        wait_s = NOTIFY_BOOT_WAIT_S if source == "catchup" else NOTIFY_TIMER_WAIT_S
-
-        def _deliver():
-            if wait_s:
-                time.sleep(wait_s)
-            for attempt in (1, 2):
-                try:
-                    ok = bool(self._ctx.inject_message(
-                        NOTIFY_STATUS_CMD, **{"session_key": key}))
-                except Exception:
-                    log.exception("gaming-mode: auto-off (%s) notification "
-                                  "attempt %d crashed", source, attempt)
-                    ok = False
-                if ok:
-                    log.info("gaming-mode: auto-off (%s) status posted "
-                             "(platform %s, session %s)", source, plat, key)
-                    return
-                log.warning("gaming-mode: auto-off (%s) notification attempt %d "
-                            "rejected (platform %s, session %s)",
-                            source, attempt, plat, key)
-                if attempt == 1:
-                    time.sleep(NOTIFY_RETRY_WAIT_S)
-            log.warning("gaming-mode: auto-off (%s) notification gave up", source)
-
-        self._background(_deliver, f"gaming-mode-notify-{source}")
 
     # ---------------- adapters (tool / slash command) ----------------
     def _run(self, cmd: str, hour: int | None = None, minute: int | None = None,
@@ -937,9 +942,6 @@ class GamingMode:
         cmd = parts[0].lower()
         if cmd in ("on", "off", "status"):
             res = self._run(cmd, on_kwargs=kwargs)
-            if cmd == "on" and res.get("success"):
-                # v0.1.4: remember this chat as the auto-off notification target
-                self._record_notify_target(kwargs)
         elif cmd == "auto":
             if len(parts) >= 2 and parts[1] == "off":
                 res = self._run("auto", disable=True)
