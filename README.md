@@ -236,6 +236,11 @@ verified yet. Last full test run: 2026-12-13 (112 tests,
   newest-instance-wins and stale-key rejection, busy drain, veto cycle and
   router-fallback paths are covered by unit tests against a stub Strata
   engine (real HTTP, in-process).
+- **llama.cpp router fallback:** the router path — the Hermes-managed local
+  runtime, reached only when no Strata engine is running — is covered by
+  unit tests against a stub router (detection, fallback ordering, model
+  listing, busy probe, unload), but has not been live-verified against a
+  running router since the v0.5.0 Strata rework.
 - **GPU/RAM counters on other platforms:** the `nvidia-smi` path, the macOS
   path and the Windows path are not verified live.
 - **Boot catch-up after a full power-off:** the start-up injection path was
