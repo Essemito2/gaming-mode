@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import unittest.mock
 import urllib.request
@@ -1574,6 +1575,82 @@ class TestStrataRuntime(unittest.TestCase):
         res = gm.op_on()
         self.assertFalse(res["success"])
         self.assertIn("No local model runtime", res["error"])
+
+
+class TestStateBroadcast(PluginBase):
+    """v0.6.0 desktop state broadcast: every real transition fans out to
+    connected Desktop clients through one hook under ``_set_active``, so the
+    chat command, the palette, the auto-off timer and the boot catch-up are
+    all covered from a single place — and a dead/old gateway never breaks
+    the mode itself."""
+
+    def _fake_events(self, raise_exc=None):
+        """Inject a fake ``hermes_cli.plugin_events`` so the lazy import in
+        ``_broadcast_state`` records calls instead of touching a real
+        gateway (the suite stays hermes-free)."""
+        calls = []
+
+        def record(pid, event, payload=None):
+            if raise_exc is not None:
+                raise raise_exc
+            calls.append((pid, event, payload))
+
+        pkg = types.ModuleType("hermes_cli")
+        pkg.__path__ = []
+        mod = types.ModuleType("hermes_cli.plugin_events")
+        mod.broadcast_plugin_event = record
+        for name, fake in (("hermes_cli", pkg),
+                           ("hermes_cli.plugin_events", mod)):
+            had = name in sys.modules
+            prev = sys.modules.get(name)
+            sys.modules[name] = fake
+
+            def restore(name=name, had=had, prev=prev):
+                if had:
+                    sys.modules[name] = prev
+                else:
+                    sys.modules.pop(name, None)
+
+            self.addCleanup(restore)
+        return calls
+
+    def test_set_active_broadcasts_state(self):
+        calls = self._fake_events()
+        self.gm._set_active(True, source="on")
+        self.assertEqual(len(calls), 1)
+        pid, event, payload = calls[0]
+        self.assertEqual(pid, "gaming-mode")
+        self.assertEqual(event, "state_changed")
+        self.assertTrue(payload["active"])
+        self.assertEqual(payload["source"], "on")
+        self.assertEqual(payload["paused"], 0)
+        self.assertIsInstance(payload["models"], list)
+        self.gm._set_active(False, source="off")
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[1][2]["active"])
+        self.assertEqual(calls[1][2]["source"], "off")
+
+    def test_sourceless_flip_stays_quiet(self):
+        # internal flips without a trigger source must not notify anyone
+        calls = self._fake_events()
+        self.gm._set_active(True)
+        self.gm._set_active(False)
+        self.assertEqual(calls, [])
+
+    def test_broadcast_failure_is_never_fatal(self):
+        self._fake_events(raise_exc=RuntimeError("gateway gone"))
+        self.gm._set_active(True, source="on")  # must not raise
+        self.assertTrue(self.gm._get("active"))
+
+    def test_op_on_and_off_broadcast_their_source(self):
+        calls = self._fake_events()
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.json_path,
+                             spawn=lambda fn, name: fn())
+        res = gm.op_on()
+        self.assertTrue(res["success"])
+        self.assertEqual([c[2]["source"] for c in calls], ["on"])
+        gm.op_off()
+        self.assertEqual([c[2]["source"] for c in calls], ["on", "off"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,481 @@
+/**
+ * gaming-mode — desktop UI half (Desktop Plugin SDK).
+ *
+ * A status-bar chip + a settings page, live against the plugin's own backend
+ * (dashboard/plugin_api.py) through the namespaced REST door (ctx.rest). Plain
+ * ESM, no build step: the runtime loader hot-reloads this file.
+ *
+ * The backend runs in the gateway process, so "Turn on / Turn off" drive the
+ * real operations (stop every running local-model turn across all chats,
+ * unload the model, then auto-resume the paused work). Auto-off is edited here
+ * too and picked up by the plugin's own timer.
+ */
+import { jsx, jsxs } from 'react/jsx-runtime'
+import { useEffect, useState } from 'react'
+import {
+  atom,
+  Button,
+  host,
+  PALETTE_AREA,
+  ROUTES_AREA,
+  SIDEBAR_NAV_AREA,
+  STATUSBAR_AREAS,
+  useValue,
+} from '@hermes/plugin-sdk'
+
+const PLUGIN_ID = 'gaming-mode'
+const PAGE = '/gaming-mode'
+const POLL_MS = 5000
+
+// Toast copy for every backend state transition (v0.6.0). The backend
+// broadcasts `plugin.<id>.state_changed` with a `source` naming the trigger
+// (chat command / palette-button = "on"|"off", auto-off timer, boot
+// catch-up); one listener maps it to a toast, so no trigger is missed and
+// none double-fires. In-app toasts only — no OS notification, by choice.
+const TOASTS = {
+  on: {
+    kind: 'info',
+    accentColor: '#e3b341',
+    title: 'Gaming Mode on',
+    message: 'Local models paused — VRAM is free for gaming.',
+  },
+  off: {
+    kind: 'success',
+    title: 'Gaming Mode off',
+    message: 'Local models resumed.',
+  },
+  auto_off: {
+    kind: 'info',
+    title: 'Gaming Mode auto-off',
+    message: 'Daily auto-off fired — local models resumed.',
+  },
+  auto_off_catchup: {
+    kind: 'info',
+    title: 'Gaming Mode auto-off',
+    message: 'Missed auto-off fired at boot — local models resumed.',
+  },
+}
+
+// One shared live snapshot: a single poller (started in register) feeds the
+// chip and the page, so we never hammer the backend with duplicate timers.
+const $status = atom(null)
+let _ctx = null
+
+function refreshStatus() {
+  if (!_ctx) return
+  _ctx
+    .rest('/status')
+    .then((snap) => {
+      $status.set(snap || null)
+    })
+    .catch(() => {
+      /* keep the last good snapshot; the chip just stops updating */
+    })
+}
+
+async function runCommand(op) {
+  if (!_ctx) return { success: false, error: 'not ready' }
+  try {
+    const res = await _ctx.rest('/command', { method: 'POST', body: { op } })
+    refreshStatus()
+    return res || {}
+  } catch (err) {
+    return { success: false, error: String((err && err.message) || err) }
+  }
+}
+
+async function saveAutoOff(value) {
+  if (!_ctx) return { success: false, error: 'not ready' }
+  try {
+    const res = await _ctx.rest('/settings', { method: 'POST', body: { auto_off: value } })
+    refreshStatus()
+    return res || {}
+  } catch (err) {
+    return { success: false, error: String((err && err.message) || err) }
+  }
+}
+
+// --------------------------------------------------------------------------
+// Status-bar chip
+// --------------------------------------------------------------------------
+function GamingChip() {
+  const status = useValue($status)
+  const loaded = !!status
+  const active = !!(status && status.active)
+  const models = (status && status.models) || []
+  const label = loaded ? (active ? 'ON' : 'off') : '…'
+  const tip = active
+    ? 'Gaming Mode ON — local models paused' +
+      (models.length ? ': ' + models.join(', ') : '') +
+      '\nClick to open settings'
+    : 'Gaming Mode off — local models active\nClick to open settings'
+  return jsxs('div', {
+    onClick: () => host.navigate(PAGE),
+    title: tip,
+    style: {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '4px',
+      cursor: 'pointer',
+      padding: '0 6px',
+      borderRadius: '6px',
+      opacity: active ? 1 : 0.55,
+      fontWeight: active ? 700 : 400,
+      userSelect: 'none',
+    },
+    children: [
+      jsx('span', { key: 'i', style: { fontSize: '12px', lineHeight: 1 }, children: '\u{1F3AE}' }),
+      jsx('span', { key: 't', style: { fontSize: '11px' }, children: label }),
+    ],
+  })
+}
+
+// --------------------------------------------------------------------------
+// Settings page
+// --------------------------------------------------------------------------
+function Row({ label, children }) {
+  return jsxs('div', {
+    style: {
+      display: 'flex',
+      alignItems: 'baseline',
+      justifyContent: 'space-between',
+      gap: '12px',
+      padding: '6px 0',
+      borderBottom: '1px solid var(--border, rgba(128,128,128,0.15))',
+    },
+    children: [
+      jsx('span', { style: { opacity: 0.65, fontSize: '12px', flexShrink: 0 }, children: label }),
+      jsx('span', { style: { fontSize: '13px', textAlign: 'right' }, children }),
+    ],
+  })
+}
+
+function fmtMemory(mem) {
+  if (!mem) return '—'
+  const parts = []
+  if (mem.gpu && typeof mem.gpu.used === 'number') {
+    parts.push(`GPU ${Math.round(mem.gpu.used)}/${Math.round(mem.gpu.total || 0)} MB`)
+  }
+  if (mem.ram && typeof mem.ram.available === 'number') {
+    parts.push(`RAM ${Math.round(mem.ram.available / 1024)} GB free`)
+  }
+  return parts.length ? parts.join(' · ') : '—'
+}
+
+function GamingPage() {
+  const status = useValue($status)
+  const active = !!(status && status.active)
+  const models = (status && status.models) || []
+  const paused = (status && status.paused) || 0
+  const autoOff = status && status.auto_off
+  const [busy, setBusy] = useState(false)
+  const [feedback, setFeedback] = useState(null)
+  const [timeDraft, setTimeDraft] = useState('')
+  const [savingTime, setSavingTime] = useState(false)
+
+  // Pre-fill the time input from the live schedule once.
+  useEffect(() => {
+    if (autoOff && autoOff !== 'off' && !timeDraft) setTimeDraft(autoOff)
+  }, [autoOff])
+
+  async function toggle() {
+    setBusy(true)
+    setFeedback(null)
+    const res = await runCommand(active ? 'off' : 'on')
+    setBusy(false)
+    if (res && res.success) {
+      setFeedback({
+        ok: true,
+        text: active
+          ? 'Gaming mode off — local models are resuming; paused chats will continue.'
+          : 'Gaming mode on — running local-model turns were stopped and the model unloaded.',
+      })
+    } else {
+      setFeedback({ ok: false, text: (res && res.error) || 'Command failed.' })
+    }
+  }
+
+  async function saveTime() {
+    setSavingTime(true)
+    setFeedback(null)
+    const res = await saveAutoOff(timeDraft.trim() || null)
+    setSavingTime(false)
+    if (res && res.success) {
+      setFeedback({ ok: true, text: res.message || 'Auto-off updated.' })
+    } else {
+      setFeedback({ ok: false, text: (res && res.error) || 'Could not save auto-off.' })
+    }
+  }
+
+  async function disableAuto() {
+    setSavingTime(true)
+    setFeedback(null)
+    const res = await saveAutoOff(null)
+    setSavingTime(false)
+    if (res && res.success) {
+      setFeedback({ ok: true, text: res.message || 'Auto-off disabled.' })
+    } else {
+      setFeedback({ ok: false, text: (res && res.error) || 'Could not disable auto-off.' })
+    }
+  }
+
+  if (!status) {
+    return jsx('div', {
+      style: { padding: '24px 20px', opacity: 0.6, fontSize: '13px' },
+      children: 'Loading gaming mode status…',
+    })
+  }
+
+  const sinceLine = status && status.since ? status.since : '—'
+  const noteLine = status && status.note ? status.note : ''
+
+  return jsxs('div', {
+    style: { maxWidth: '640px', margin: '0 auto', padding: '24px 20px' },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' },
+        children: [
+          jsx('span', { style: { fontSize: '22px' }, children: '\u{1F3AE}' }),
+          jsx('h1', { style: { fontSize: '20px', fontWeight: 700, margin: 0 }, children: 'Gaming Mode' }),
+          jsxs('span', {
+            style: {
+              fontSize: '12px',
+              fontWeight: 700,
+              padding: '2px 8px',
+              borderRadius: '999px',
+              background: active ? 'rgba(227,179,65,0.18)' : 'rgba(128,128,128,0.18)',
+              color: active ? '#e3b341' : undefined,
+            },
+            children: [active ? 'ON' : 'off'],
+          }),
+        ],
+      }),
+      jsx('p', {
+        style: { opacity: 0.65, fontSize: '13px', marginTop: '2px', marginBottom: '18px' },
+        children: active
+          ? 'Local models are paused so your GPU is free. Paused chats resume when you turn it off.'
+          : 'Local models are active. Turn gaming mode on to pause them and free VRAM.',
+      }),
+
+      // ---- status card ----
+      jsxs('div', {
+        style: {
+          border: '1px solid var(--border, rgba(128,128,128,0.2))',
+          borderRadius: '10px',
+          padding: '8px 16px',
+          marginBottom: '18px',
+        },
+        children: [
+          jsx(Row, { label: 'Active since', children: sinceLine }),
+          jsx(Row, { label: 'Local models', children: models.length ? models.join(', ') : '—' }),
+          jsx(Row, {
+            label: 'Paused chats',
+            children: paused > 0 ? `${paused} waiting to resume` : 'none',
+          }),
+          jsx(Row, { label: 'Memory', children: fmtMemory(status && status.memory) }),
+          autoOff && autoOff !== 'off'
+            ? jsx(Row, { label: 'Auto-off', children: `${autoOff} daily` })
+            : null,
+          noteLine ? jsx(Row, { label: 'Note', children: noteLine }) : null,
+        ],
+      }),
+
+      // ---- main control ----
+      jsxs('div', { style: { marginBottom: '18px' }, children: [
+        jsx(Button, {
+          variant: active ? 'destructive' : 'default',
+          size: 'default',
+          disabled: busy,
+          onClick: toggle,
+          style: { minWidth: '220px' },
+          children: busy
+            ? active
+              ? 'Turning off…'
+              : 'Turning on…'
+            : active
+              ? 'Turn gaming mode off (resume local models)'
+              : 'Turn gaming mode on (pause local models)',
+        }),
+      ] }),
+
+      // ---- auto-off ----
+      jsxs('div', {
+        style: {
+          border: '1px solid var(--border, rgba(128,128,128,0.2))',
+          borderRadius: '10px',
+          padding: '14px 16px',
+          marginBottom: '18px',
+        },
+        children: [
+          jsx('div', {
+            style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' },
+            children: 'Daily auto-off',
+          }),
+          jsx('div', {
+            style: { fontSize: '12px', opacity: 0.65, marginBottom: '10px' },
+            children: 'Automatically turn gaming mode off at a set time (24h).',
+          }),
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+            children: [
+              jsx('input', {
+                type: 'text',
+                value: timeDraft,
+                placeholder: 'HH:MM',
+                onChange: (e) => setTimeDraft(e.target.value),
+                style: {
+                  width: '90px',
+                  padding: '6px 8px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border, rgba(128,128,128,0.3))',
+                  background: 'transparent',
+                  color: 'inherit',
+                  fontSize: '13px',
+                },
+              }),
+              jsx(Button, {
+                variant: 'secondary',
+                size: 'sm',
+                disabled: savingTime || !timeDraft.trim(),
+                onClick: saveTime,
+                children: 'Save',
+              }),
+              autoOff && autoOff !== 'off'
+                ? jsx(Button, {
+                    variant: 'ghost',
+                    size: 'sm',
+                    disabled: savingTime,
+                    onClick: disableAuto,
+                    children: 'Disable',
+                  })
+                : null,
+            ],
+          }),
+        ],
+      }),
+
+      // ---- feedback ----
+      feedback
+        ? jsx('div', {
+            style: {
+              fontSize: '13px',
+              padding: '10px 12px',
+              borderRadius: '8px',
+              marginBottom: '18px',
+              background: feedback.ok ? 'rgba(63,185,80,0.12)' : 'rgba(248,81,73,0.12)',
+              color: feedback.ok ? '#3fb950' : '#f85149',
+            },
+            children: feedback.text,
+          })
+        : null,
+
+      jsx('p', {
+        style: { fontSize: '12px', opacity: 0.5 },
+        children: 'You can also use /gaming on · off · status · auto in any chat.',
+      }),
+    ],
+  })
+}
+
+// --------------------------------------------------------------------------
+// Plugin entry
+// --------------------------------------------------------------------------
+export default {
+  id: PLUGIN_ID,
+  name: 'Gaming Mode',
+  description:
+    'Pause local inference (Strata / llama.cpp) to free VRAM for gaming, with a status chip and settings page.',
+  defaultEnabled: true,
+
+  register(ctx) {
+    _ctx = ctx
+
+    // Live status poller (scoped; cleaned up automatically on unload).
+    refreshStatus()
+    ctx.setInterval(refreshStatus, POLL_MS)
+
+    // Status-bar chip.
+    ctx.register({
+      id: 'chip',
+      area: STATUSBAR_AREAS.right,
+      order: 15,
+      render: () => jsx(GamingChip, {}),
+    })
+
+    // Sidebar navigation entry.
+    ctx.register({
+      id: 'nav',
+      area: SIDEBAR_NAV_AREA,
+      order: 40,
+      data: { codicon: 'game', label: 'Gaming Mode', path: PAGE },
+    })
+
+    // Settings page route.
+    ctx.register({
+      id: 'page',
+      area: ROUTES_AREA,
+      data: { path: PAGE },
+      render: () => jsx(GamingPage, {}),
+    })
+
+    // Command palette: open the page, plus direct on/off commands.
+    ctx.register({
+      id: 'palette-open',
+      area: PALETTE_AREA,
+      data: {
+        id: 'gaming-mode.open',
+        label: 'Gaming Mode: open settings',
+        keywords: ['gaming', 'vram', 'local model', 'pause'],
+        run: () => host.navigate(PAGE),
+      },
+    })
+    ctx.register({
+      id: 'palette-on',
+      area: PALETTE_AREA,
+      data: {
+        id: 'gaming-mode.on',
+        label: 'Gaming Mode: turn on (pause local models)',
+        keywords: ['gaming', 'pause', 'free vram'],
+        run: () => runCommand('on'),
+      },
+    })
+    ctx.register({
+      id: 'palette-off',
+      area: PALETTE_AREA,
+      data: {
+        id: 'gaming-mode.off',
+        label: 'Gaming Mode: turn off (resume local models)',
+        keywords: ['gaming', 'resume', 'local model'],
+        run: () => runCommand('off'),
+      },
+    })
+
+    // State-change toasts (v0.6.0): every real transition arrives here as
+    // one event, whatever surface triggered it (chat command, palette,
+    // button, auto-off timer, boot catch-up). Replayed events (reconnect)
+    // refresh the chip but stay silent. Subscriptions made during
+    // register() are retired with the plugin on unload/reload.
+    if (typeof host.onEvent === 'function') {
+      host.onEvent('plugin.' + PLUGIN_ID + '.state_changed', (event) => {
+        const payload = (event && event.payload) || {}
+        refreshStatus()
+        if (event && event.replayed) return
+        const spec = TOASTS[payload.source]
+        if (!spec) return
+        host.notify({
+          kind: spec.kind,
+          icon: 'game',
+          accentColor: spec.accentColor,
+          title: spec.title,
+          message: spec.message,
+          action: { label: 'Open settings', onClick: () => host.navigate(PAGE) },
+        })
+      })
+    }
+
+    ctx.onDispose(() => {
+      _ctx = null
+      $status.set(null)
+    })
+  },
+}

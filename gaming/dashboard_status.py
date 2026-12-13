@@ -47,12 +47,14 @@ def build_status(state: dict, memory: object = None) -> dict:
     gm = GamingMode(state=_DictState(dict(state or {})))
     deadline = gm._session_deadline() if gm.active else None
     auto_minutes = gm.auto_minutes
+    paused = gm.paused_sessions
     return {
         "active": gm.active,
         "since": gm.since_str(),
         "since_ts": float(state["since"]) if (gm.active and state.get("since")) else None,
         "unloaded": gm.unloaded,
         "models": gm.models,
+        "paused": len(paused),
         "auto_off": "off" if auto_minutes is None
         else GamingMode._fmt_mm(auto_minutes),
         "auto_off_ts": deadline.timestamp() if deadline else None,

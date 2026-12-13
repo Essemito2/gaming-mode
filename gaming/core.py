@@ -226,13 +226,45 @@ class GamingMode:
     def since_str(self) -> str:
         return _human_since(self._get("since"))
 
-    def _set_active(self, on: bool, **extra) -> None:
+    def _set_active(self, on: bool, source: str = "", **extra) -> None:
         with self._lock:
             self._set("active", on)
             if on:
                 self._set("since", time.time())
             for k, v in extra.items():
                 self._set(k, v)
+        if source:
+            self._broadcast_state(source)
+
+    def _broadcast_state(self, source: str) -> None:
+        """Fan the new state out to connected Desktop clients (v0.6.0).
+
+        Every real state transition (chat command, palette/button, auto-off
+        timer, boot catch-up) goes through ``_set_active``, so this one hook
+        covers all of them and the desktop half never double-fires. The
+        payload is a plain dict (the wire contract: ``plugin.gaming-mode.
+        state_changed`` → ``{active, source, paused, models}``); the renderer
+        shows one toast per transition and refreshes its chip.
+
+        Fire-and-forget and hermes-independent at import time (late import):
+        an old Hermes without ``plugin_events``, a missing gateway or a wedged
+        peer must never break the mode itself — the chat surfaces never depend
+        on the broadcast."""
+        try:
+            from hermes_cli.plugin_events import broadcast_plugin_event
+            broadcast_plugin_event(
+                "gaming-mode",
+                "state_changed",
+                {
+                    "active": bool(self._get("active")),
+                    "source": source,
+                    "paused": len(self.paused_sessions),
+                    "models": list(self._get("models") or []),
+                },
+            )
+        except Exception:
+            log.debug("gaming-mode: desktop state broadcast skipped",
+                      exc_info=True)
 
     @staticmethod
     def _fmt_mm(minutes: int) -> str:
@@ -302,11 +334,11 @@ class GamingMode:
                 exclude_ids.add(sid.strip())
         stopped_others = self._stop_all_local_turns(exclude_keys, exclude_ids)
         if loaded_ids:
-            self._set_active(True, unloaded=False, note="")
+            self._set_active(True, source="on", unloaded=False, note="")
             self._background(self._ensure_unloaded, "gaming-mode-unload")
             message = i18n.t("on_ok", models=", ".join(ids))
         else:
-            self._set_active(True, unloaded=True, note="")
+            self._set_active(True, source="on", unloaded=True, note="")
             message = i18n.t("on_ok_already_unloaded", models=", ".join(ids))
         if stopped_others:
             if len(stopped_others) == 1:
@@ -323,7 +355,7 @@ class GamingMode:
         if not self.active:
             return {"success": True, "message": i18n.t("off_already")}
         paused = self.paused_sessions
-        self._set_active(False, unloaded=False, note="")
+        self._set_active(False, source="off", unloaded=False, note="")
         self._clear_paused()
         message = i18n.t("off_ok")
         # v0.3.1: auto-resume the work the plugin paused (injected "continue"
@@ -805,7 +837,8 @@ class GamingMode:
                 return
             now = dt.datetime.now()
             if now >= target:
-                self._set_active(False, unloaded=False, note="auto-off")
+                self._set_active(False, source="auto_off", unloaded=False,
+                                 note="auto-off")
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
                 self._resume_paused_background("timer")
@@ -881,7 +914,8 @@ class GamingMode:
         except (OverflowError, OSError, ValueError, TypeError):
             return False
         if sched is not None and dt.datetime.now() >= sched:
-            self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
+            self._set_active(False, source="auto_off_catchup",
+                             unloaded=False, note=i18n.t("auto_off_catchup"))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
             self._resume_paused_background("catchup")
             return True

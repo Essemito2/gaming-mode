@@ -13,7 +13,7 @@ import importlib.util
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 router = APIRouter()
 
@@ -60,3 +60,157 @@ async def status() -> dict:
     """Badge payload: mode ON/OFF, model loaded/unloaded, VRAM/RAM counters,
     auto-off deadline. Safe to poll: read-only, best-effort probes."""
     return await asyncio.to_thread(_snapshot)
+
+
+# ---------------------------------------------------------------------------
+# Desktop UI control plane (desktop/plugin.js talks to these via ctx.rest).
+#
+# The backend runs in the SAME process as the gateway, so it can drive the
+# plugin's real operations. It cannot share the live plugin's module state, so
+# it builds its own GamingMode over the file-backed PluginState (the single
+# source of truth both the backend and the live plugin read/write) and injects
+# resume messages through the gateway injector via a minimal context shim.
+# ---------------------------------------------------------------------------
+
+_ALLOWED_OPS = ("on", "off")
+
+
+class _GatewayInjectCtx:
+    """Minimal ``PluginContext`` stand-in so ``plugins_injection`` can route a
+    resume into the live gateway from this backend. ``plugins_injection`` only
+    touches ``_manager``, ``plugin_id`` and ``_gateway_injection_allowed()``,
+    so this is all it needs. Fail-closed on anything unexpected."""
+
+    plugin_id = "gaming-mode"
+
+    def __init__(self) -> None:
+        from hermes_cli.plugins import get_plugin_manager
+        self._manager = get_plugin_manager()
+
+    def _gateway_injection_allowed(self) -> bool:
+        try:
+            from hermes_cli.config import load_config_readonly
+            from hermes_cli.plugins_state import _plugin_settings_entry
+            cfg = load_config_readonly() or {}
+            entry = _plugin_settings_entry(cfg, self.plugin_id) or {}
+            return entry.get("allow_gateway_injection") is True
+        except Exception:
+            return False
+
+    def inject_message(self, content, role: str = "user", *,
+                       session_key: str | None = None, origin=None) -> bool:
+        from hermes_cli.plugins_injection import inject_plugin_message
+        return inject_plugin_message(self, content, role,
+                                     session_key=session_key, origin=origin)
+
+
+def _gaming_mode():
+    """A GamingMode bound to the file-backed state + the gateway injector."""
+    from gaming.core import GamingMode
+    from hermes_cli.plugins_state import PluginState
+    return GamingMode(state=PluginState("gaming-mode"), ctx=_GatewayInjectCtx())
+
+
+def _parse_hhmm(value) -> tuple[int, int] | None:
+    """'HH:MM' (24h) -> (hour, minute); None when invalid. Accepts 'H:MM'."""
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    return h, m
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+@router.post("/command")
+async def command(request: Request) -> dict:
+    """Run a gaming-mode operation ('on' | 'off') exactly as the slash command
+    does: 'on' blocks new local turns + stops every running local turn in all
+    chats and unloads the model; 'off' reloads it and auto-resumes the paused
+    chats. Runs off the event loop (blocking probes + turn interrupts)."""
+    body = await _json_body(request)
+    op = str(body.get("op") or "").strip().lower()
+    if op not in _ALLOWED_OPS:
+        return {"success": False, "error": "op must be 'on' or 'off'"}
+
+    def _run():
+        return _gaming_mode()._run(op)
+
+    try:
+        return await asyncio.to_thread(_run)
+    except Exception as exc:  # pragma: no cover - defensive
+        return {"success": False, "error": f"internal error: {exc}"}
+
+
+@router.get("/settings")
+async def settings() -> dict:
+    """Current auto-off schedule + the flags the UI renders."""
+    def _read():
+        from hermes_cli.plugins_state import PluginState
+        st = PluginState("gaming-mode")
+        auto_minutes = st.get("auto_minutes")
+        try:
+            from hermes_cli.config import load_config_readonly
+            from hermes_cli.plugins_state import _plugin_settings_entry
+            entry = _plugin_settings_entry(load_config_readonly() or {}, "gaming-mode") or {}
+            inject_ok = entry.get("allow_gateway_injection") is True
+        except Exception:
+            inject_ok = False
+        return {
+            "auto_minutes": auto_minutes,
+            "auto_off": None if auto_minutes is None
+            else f"{int(auto_minutes) // 60:02d}:{int(auto_minutes) % 60:02d}",
+            "allow_gateway_injection": inject_ok,
+        }
+    return await asyncio.to_thread(_read)
+
+
+@router.post("/settings")
+async def set_settings(request: Request) -> dict:
+    """Set or clear the daily auto-off time. ``{"auto_off": "HH:MM"}`` arms it,
+    ``{"auto_off": null}`` disables it. The live plugin's timer loop re-reads
+    ``auto_minutes`` every tick, so a schedule already running picks the change
+    up on its own; a timer is only armed here on the off->on transition (when
+    nothing is running yet), which keeps a single auto-off timer alive."""
+    body = await _json_body(request)
+    if "auto_off" not in body:
+        return {"success": False, "error": "auto_off required (HH:MM or null)"}
+    raw = body["auto_off"]
+
+    def _apply():
+        gm = _gaming_mode()
+        old = gm.auto_minutes
+        if raw is None:
+            gm._set("auto_minutes", None)
+            gm._set("auto_hour", None)
+            return {"success": True, "auto_off": None,
+                    "message": "Auto-off disabled."}
+        parsed = _parse_hhmm(raw)
+        if parsed is None:
+            return {"success": False, "error": "auto_off must be HH:MM (24h) or null"}
+        h, m = parsed
+        minutes = h * 60 + m
+        gm._set("auto_minutes", minutes)
+        gm._set("auto_hour", None)
+        if old is None:
+            gm._start_timer()  # nothing was scheduled -> arm the one timer
+        return {"success": True, "auto_off": f"{h:02d}:{m:02d}",
+                "message": f"Auto-off set to {h:02d}:{m:02d} daily."}
+
+    try:
+        return await asyncio.to_thread(_apply)
+    except Exception as exc:  # pragma: no cover - defensive
+        return {"success": False, "error": f"internal error: {exc}"}

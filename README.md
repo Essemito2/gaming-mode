@@ -159,6 +159,33 @@ left until the next deadline.
   `tests/test_dashboard_status.py`); the route and the hover tooltip were
   verified live against the running dashboard (Linux, AMD GPU path).
 
+## Desktop app (plugin SDK)
+
+The desktop app gets a native surface from `desktop/plugin.js` (a single
+hand-written ESM file, no build step), loaded through the desktop plugin
+system — after a desktop-app restart or rescan it appears under
+**Settings → Plugins** as **Gaming Mode** and stays **off until you enable
+it** (installed plugins ship opt-in).
+
+- **Status-bar chip** — 🎮 ON / off / … with the mode state; clicking it
+  (or ⌘K → *Gaming Mode: open settings*) opens the page.
+- **Settings page** — toggle, daily auto-off time, and the same live status
+  the chat command shows: active since, loaded models, paused chats, memory
+  counters. It polls `GET /api/plugins/gaming-mode/status` every 5 s.
+- **⌘K palette commands** — open the page, turn on, turn off.
+- **Toasts** — every real state transition (chat `/gaming on|off`, palette
+  commands, the daily auto-off timer, the boot catch-up) broadcasts a
+  `plugin.gaming-mode.state_changed` event from the gateway
+  (`broadcast_plugin_event`); the desktop half turns it into a notification
+  toast with an *Open settings* action. Replayed events (reconnects) refresh
+  the chip silently.
+- **Control routes.** The page's toggle and auto-off time go through
+  `POST /api/plugins/gaming-mode/command` and `/settings`
+  (`dashboard/plugin_api.py`); those routes are mounted by the gateway at
+  start, so backend changes need a gateway restart. While the API is
+  unreachable the chip and page degrade gracefully — the chat side is
+  unaffected.
+
 ## Disclosures
 
 - **Local reads only.** The plugin reads the local runtime's own endpoint
@@ -229,6 +256,11 @@ left until the next deadline.
   listing, busy probe, health. The full on→unload→off cycle against the live
   engine is still to be verified (the session's own model cannot be unloaded
   while the agent itself runs on it).
+  Desktop app surface (v0.6.0): the state broadcast is unit-tested (on/off
+  sources, quiet internal flips, broadcast failure non-fatality — 112
+  tests); the chip, settings page and toasts need a live re-verification on
+  the desktop app after the 2026-12-13 rendering fix (desktop-app rescan
+  required).
 
 ## Install
 
