@@ -1,4 +1,4 @@
-"""gaming-mode — pause local llama.cpp inference to free VRAM for gaming.
+"""gaming-mode — pause local inference (Strata or llama.cpp) to free VRAM for gaming.
 
 Commands (any surface that has an agent, and the ``/gaming`` slash command on
 any surface):
@@ -21,7 +21,7 @@ from .gaming.core import GamingMode
 log = logging.getLogger("gaming_mode")
 
 _DESCRIPTION = (
-    "Pause/resume the local llama.cpp model to free VRAM for gaming. "
+    "Pause/resume the local model (Strata or llama.cpp) to free VRAM for gaming. "
     "command=on blocks new model turns and unloads the model; command=off resumes "
     "(sessions continue, the model reloads on the first request); command=status "
     "shows the live state; command=auto shows or sets the daily auto-off (HH:MM)."

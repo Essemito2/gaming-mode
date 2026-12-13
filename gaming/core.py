@@ -1,10 +1,10 @@
 """Core controller for gaming-mode.
 
 Deliberately free of Hermes imports: it talks to a small ``state`` interface
-(anything with ``get(key, default)`` / ``set(key, value)``) and to the router
-via :mod:`gaming.server`, so the whole behaviour is unit-testable with a fake
-state and a stub HTTP server. ``register()`` in the plugin package wires in
-Hermes' real objects.
+(anything with ``get(key, default)`` / ``set(key, value)``) and to the runtime
+(Strata engine or llama.cpp router) via :mod:`gaming.server`, so the whole
+behaviour is unit-testable with a fake state and a stub HTTP server.
+``register()`` in the plugin package wires in Hermes' real objects.
 
 Semantics
 ---------
@@ -13,7 +13,14 @@ Semantics
                actually freed, and confirm the unload.
 * ``off``   -> unblock. Conversation state lives on disk, so open sessions
                resume on their next message; the model reloads lazily on the
-               first request (native runtime behaviour).
+               first request (native runtime behaviour). v0.3.1 additionally
+               *auto-resumes* the work the plugin paused: each paused session
+               gets an injected "continue" user message (see
+               ``_resume_paused``), so the work picks up without the user
+               having to ping every chat. The injection needs
+               ``plugins.entries.gaming-mode.allow_gateway_injection: true``;
+               without it (or when a paused chat was already resumed by hand)
+               the normal manual-resume behaviour applies.
 * ``status``-> live snapshot (mode, model statuses, memory, auto-off).
 * ``auto``  -> daily auto-off at HH:MM local time, kept in plugin state and
                re-armed on every gateway start (no systemd/cron dependency).
@@ -29,15 +36,17 @@ while a turn executes tools — the unload then landed mid-turn, the next
 model call reloaded the model immediately, and the turn ran slower with the
 model churning. On Hermes 1.0.0 the plugin instead:
 
-* ``on`` first stops the caller's running *local-model* turn with the same
-  hard interrupt the Stop button uses (``agent/interrupt_compat``): the work
-  is paused, not lost — the context stays and the next message in that chat
-  resumes it. Cloud-model turns are left alone (no VRAM at stake). The stop
+* ``on`` stops every running *local-model* turn — all chats, not just the
+  caller's (v0.4.0) — with the same hard interrupt the Stop button uses
+  (``agent/interrupt_compat``): the work is paused, not lost — the context
+  stays and each paused chat auto-resumes on ``off`` (or on its next
+  message). Cloud-model turns are left alone (no VRAM at stake). The stop
   needs the in-process gateway runner (``gateway.run._gateway_runner_ref``);
   outside it (tests, a bare CLI) the plugin falls back to waiting the turn
   out, which the unload now also does.
 * The unload additionally waits while *any* session has a local-model turn
-  running (``GatewayRunner._running_agents``), closing the window the router
+  running (``GatewayRunner._running_agent_items()``; the legacy
+  ``_running_agents`` dict on older builds), closing the window the router
   busy flag cannot see.
 * ``off`` reports the paused work, if any, and how to resume it.
 """
@@ -54,17 +63,15 @@ from . import i18n, server, vram
 
 log = logging.getLogger("gaming_mode")
 
-# v0.1.4: after an auto-off, the status command is injected into the chat that
-# sent /gaming on (slash dispatch: no LLM turn, no model load). Timing knobs.
-NOTIFY_STATUS_CMD = "/gaming status"
-NOTIFY_TIMER_WAIT_S = 1.0     # timer path: short settle after the fire
-NOTIFY_BOOT_WAIT_S = 10.0     # boot catch-up: wait for inbound gateway readiness
-NOTIFY_RETRY_WAIT_S = 15.0    # one retry after a rejection (readiness races)
-
 BUSY_POLL_S = 3        # while waiting for in-flight work to drain
 UNLOAD_WAIT_S = 300    # max wait before unloading anyway
 UNLOAD_VERIFY_S = 90   # max wait to confirm the model left VRAM
 TIMER_TICK_S = 15      # auto-off loop re-check interval (max sleep per iteration)
+# v0.3.1: auto-resume injection settle/retry (the boot catch-up fires at plugin
+# load, before inbound is ready; one retry after a rejection for readiness races).
+RESUME_TIMER_WAIT_S = 1.0   # timer path: short settle after the fire
+RESUME_BOOT_WAIT_S = 10.0   # boot catch-up: wait for inbound gateway readiness
+RESUME_RETRY_WAIT_S = 15.0  # one retry after a rejection
 # Hermes 1.0.0: stopping the caller's running turn (see module docstring).
 INTERRUPT_POLL_S = 0.4  # poll interval while a starting turn adopts its agent
 INTERRUPT_WAIT_S = 6.0  # max wait for a starting (pending) turn before giving up
@@ -108,12 +115,14 @@ class GamingMode:
                       (Hermes' ``ctx.state`` satisfies this; tests use a dict wrapper).
         :param spawn: optional ``fn(thread_target, name)`` for background work;
                       defaults to a daemon thread.
-        :param server_info_path: override path of the runtime's ``server.json``
-                      (tests point this at a fixture).
-        :param ctx: the plugin context from ``register()``; lets background
-                      threads (auto-off timer, boot catch-up) inject the status
-                      command into the chat that sent ``/gaming on`` (v0.1.4).
-                      ``None`` in standalone/test use.
+        :param server_info_path: override path of the llama.cpp router's
+                      ``server.json`` (tests point this at a fixture). Strata
+                      engines are detected from ``~/.strata/data/native-instances``
+                      (``HERMES_GAMING_STRATA_DIR`` overrides — tests use it).
+        :param ctx: the plugin context from ``register()``; lets ``off`` and
+                      the background auto-off path inject the continue message
+                      into the paused chats (v0.3.1+). ``None`` in
+                      standalone/test use.
         """
         self._st = state
         self._spawn = spawn
@@ -142,11 +151,59 @@ class GamingMode:
         return bool(self._get("unloaded", False))
 
     @property
-    def notify_session_key(self) -> str | None:
-        """Session key of the chat that sent ``/gaming on`` (v0.1.4): the
-        auto-off notification target, or ``None`` when nothing is recorded."""
-        v = self._get("notify_session_key", None)
-        return v if isinstance(v, str) and v.strip() else None
+    def paused_sessions(self) -> list:
+        """Sessions whose local-model turn the plugin stopped (v0.3.0+): a
+        list of ``{"key": session_key, "id": session_id | None}``, in the
+        order they were paused. Pre-0.3.1 state kept a single
+        ``stopped_session_key`` string; it is read through here so an
+        upgrade never loses a paused chat. Never mutated here — callers go
+        through :meth:`_record_paused` / :meth:`_clear_paused`."""
+        out = []
+        seen = set()
+        raw = self._get("stopped_sessions", None)
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                key = entry.get("key")
+                if not (isinstance(key, str) and key.strip()):
+                    continue
+                key = key.strip()
+                if key in seen:
+                    continue
+                seen.add(key)
+                sid = entry.get("id")
+                out.append({"key": key, "id": sid if isinstance(sid, str) and sid.strip() else None})
+        legacy = self._get("stopped_session_key", None)  # pre-0.3.1 single-key state
+        if isinstance(legacy, str) and legacy.strip() and legacy.strip() not in seen:
+            out.append({"key": legacy.strip(), "id": None})
+        return out
+
+    def _record_paused(self, session_key: str, session_id: str | None = None) -> None:
+        """Remember a session whose local-model turn was stopped by ``on``
+        (v0.3.0+), so ``off`` can auto-resume it. Dedupes by key; keeps the
+        first session id seen for a key (it is stable per session)."""
+        if not (isinstance(session_key, str) and session_key.strip()):
+            return
+        key = session_key.strip()
+        entries = [e for e in self._get("stopped_sessions", []) if isinstance(e, dict)]
+        for e in entries:
+            if e.get("key") == key:
+                if e.get("id") in (None, "") and isinstance(session_id, str) and session_id.strip():
+                    e["id"] = session_id.strip()
+                break
+        else:
+            entries.append({"key": key,
+                            "id": session_id.strip() if isinstance(session_id, str) and session_id.strip() else None})
+        self._set("stopped_sessions", entries)
+        # the pre-0.3.1 key mirrors the first paused chat so old state readers
+        # (and /gaming status on an unupgraded gateway) keep working
+        if not self._get("stopped_session_key"):
+            self._set("stopped_session_key", key)
+
+    def _clear_paused(self) -> None:
+        self._set("stopped_sessions", [])
+        self._set("stopped_session_key", None)
 
     @property
     def auto_minutes(self) -> int | None:
@@ -196,7 +253,7 @@ class GamingMode:
             return int(tok), 0
         return None
 
-    # ---------------- router ----------------
+    # ---------------- runtime ----------------
     def _info(self):
         return server.server_info(self._info_path)
 
@@ -228,9 +285,22 @@ class GamingMode:
         if kwargs is not None:
             stop_note = self._interrupt_session(kwargs)
             if stop_note and isinstance(kwargs.get("session_key"), str):
-                self._set("stopped_session_key", kwargs["session_key"])
+                self._record_paused(kwargs["session_key"], kwargs.get("session_id"))
         elif caller_agent is not None:
             stop_note = self._interrupt_agent(caller_agent)
+        # v0.4.0: stop the OTHER chats running on the local model too, so one
+        # ``on`` pauses the whole local workload; each stopped session is
+        # recorded and auto-resumes on ``off``.
+        exclude_keys = set()
+        exclude_ids = set()
+        if isinstance(kwargs, dict):
+            k = kwargs.get("session_key")
+            if isinstance(k, str) and k.strip():
+                exclude_keys.add(k.strip())
+            sid = kwargs.get("session_id")
+            if isinstance(sid, str) and sid.strip():
+                exclude_ids.add(sid.strip())
+        stopped_others = self._stop_all_local_turns(exclude_keys, exclude_ids)
         if loaded_ids:
             self._set_active(True, unloaded=False, note="")
             self._background(self._ensure_unloaded, "gaming-mode-unload")
@@ -238,6 +308,13 @@ class GamingMode:
         else:
             self._set_active(True, unloaded=True, note="")
             message = i18n.t("on_ok_already_unloaded", models=", ".join(ids))
+        if stopped_others:
+            if len(stopped_others) == 1:
+                paused_msg = i18n.t("on_paused_one", chat=stopped_others[0])
+            else:
+                paused_msg = i18n.t("on_paused_many", n=len(stopped_others),
+                                    chats=", ".join(stopped_others))
+            message = paused_msg + "\n" + message
         if stop_note:
             message = stop_note + "\n" + message
         return {"success": True, "message": message, "state": self._status()}
@@ -245,13 +322,115 @@ class GamingMode:
     def op_off(self) -> dict:
         if not self.active:
             return {"success": True, "message": i18n.t("off_already")}
-        paused = self._get("stopped_session_key", None)
+        paused = self.paused_sessions
         self._set_active(False, unloaded=False, note="")
-        self._set("stopped_session_key", None)
+        self._clear_paused()
         message = i18n.t("off_ok")
-        if isinstance(paused, str) and paused.strip():
-            message += "\n" + i18n.t("paused_work_line", chat=paused)
+        # v0.3.1: auto-resume the work the plugin paused (injected "continue"
+        # per paused session). Never fatal: a resume problem only degrades to
+        # the manual-resume messaging below.
+        resumed, skipped, denied = self._resume_paused(paused, source="off")
+        if resumed:
+            message += "\n" + i18n.t("off_resumed", n=len(resumed), chats=", ".join(resumed))
+        if skipped:
+            message += "\n" + i18n.t("off_resumed_manual", chats=", ".join(skipped))
+        if denied:
+            message += "\n" + i18n.t("off_resume_denied", chats=", ".join(denied))
         return {"success": True, "message": message}
+
+    # ---------------- auto-resume of paused work (v0.3.1) ----------------
+    def _session_running(self, entry: dict) -> bool:
+        """True when the session already has a turn running (the user already
+        resumed it by hand). Conservative: a pending (starting) turn keyed on
+        the session counts; the pending sentinel of *another* session does
+        not. Without a visible gateway runner (tests, a bare CLI) the answer
+        is ``False`` — the injection then proceeds and, worst case, produces
+        one harmless "nothing to resume" turn."""
+        items = self._running_items()
+        if items is None:
+            return False
+        key = entry.get("key")
+        sid = entry.get("id")
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+        for k, agent in items:
+            if agent is None:
+                continue
+            if k == key:  # includes this session's pending sentinel
+                return True
+            if sid and agent is not _AGENT_PENDING_SENTINEL \
+                    and getattr(agent, "session_id", None) == sid:
+                return True
+        return False
+
+    def _resume_paused(self, paused: list, source: str = "off"):
+        """Inject a "continue" user message into each paused session so the
+        work resumes automatically once gaming mode ends (v0.3.1).
+
+        Returns ``(resumed, skipped, denied)`` — lists of session keys:
+        *resumed* = the host accepted the injection (the work now resumes,
+        the model reloads lazily on first request); *skipped* = the session
+        already had a turn running (resumed by hand); *denied* = the host
+        rejected the injection (e.g. ``allow_gateway_injection`` not set) —
+        those chats need a manual message. Never raises: a resume problem
+        must not break ``off``."""
+        resumed, skipped, denied = [], [], []
+        if not paused:
+            return resumed, skipped, denied
+        if self._ctx is None:
+            return resumed, skipped, [e["key"] for e in paused]
+        for entry in paused:
+            key = entry["key"]
+            try:
+                if self._session_running(entry):
+                    skipped.append(key)
+                    continue
+                ok = bool(self._ctx.inject_message(
+                    i18n.t("resume_prompt"), session_key=key))
+            except Exception:
+                log.exception("gaming-mode: auto-resume (%s) injection crashed "
+                              "for %s", source, key)
+                ok = False
+            if ok:
+                resumed.append(key)
+                log.info("gaming-mode: auto-resume (%s): %s", source, key)
+            else:
+                denied.append(key)
+                log.warning("gaming-mode: auto-resume (%s): injection rejected "
+                            "for %s (plugins.entries.gaming-mode."
+                            "allow_gateway_injection set?)", source, key)
+        return resumed, skipped, denied
+
+    def _resume_paused_background(self, source: str) -> None:
+        """Auto-off path (timer / boot catch-up): resume the paused work in a
+        background thread after a short settle — the boot catch-up fires at
+        plugin load, before inbound is ready. One retry for rejected
+        injections. The paused list is captured and cleared up front so a
+        re-entry cannot double-inject; ``_resume_paused`` skips sessions that
+        resumed in the meantime.
+        """
+        paused = self.paused_sessions
+        if not paused:
+            return
+        self._clear_paused()
+        wait_s = RESUME_BOOT_WAIT_S if source == "catchup" else RESUME_TIMER_WAIT_S
+
+        def _deliver():
+            if wait_s:
+                time.sleep(wait_s)
+            resumed, skipped, denied = self._resume_paused(paused, source=source)
+            if denied:
+                time.sleep(RESUME_RETRY_WAIT_S)
+                retried, _sk2, denied2 = self._resume_paused(
+                    [e for e in paused if e["key"] in set(denied)], source=source)
+                log.info("gaming-mode: auto-resume (%s): retry resumed %d, "
+                         "still denied %d", source, len(retried), len(denied2))
+            log.info("gaming-mode: auto-resume (%s): %d resumed, %d skipped, "
+                     "%d denied", source, len(resumed), len(skipped), len(denied))
+
+        self._background(_deliver, f"gaming-mode-resume-{source}")
 
     def op_status(self) -> dict:
         return {"success": True, "message": i18n.t("status_header"), "state": self._status()}
@@ -288,14 +467,14 @@ class GamingMode:
             "auto_off": "off" if self.auto_minutes is None else self._fmt_mm(self.auto_minutes),
             "note": self._get("note", "") or "",
         }
-        paused = self._get("stopped_session_key", None)
-        if isinstance(paused, str) and paused.strip():
-            st["paused_work"] = paused
+        paused = self.paused_sessions
+        if paused:
+            st["paused_work"] = [e["key"] for e in paused]
         info = self._info()
         if not info:
             st["server"] = {"present": False}
         else:
-            st["server"] = {"present": True, "pid_alive": server.pid_alive(info["pid"])}
+            st["server"] = {"present": True, "pid_alive": server.server_alive(info)}
             try:
                 st["models"] = server.models_by_status(info)
             except server.RouterError:
@@ -305,9 +484,9 @@ class GamingMode:
 
     # ---------------- pre_llm_call hook ----------------
     def hook_pre_llm_call(self, **kw):
-        """Block turns that would reach the local router while gaming mode is ON.
+        """Block turns that would reach the local runtime while gaming mode is ON.
 
-        Only calls whose model matches a model staged on the local router are
+        Only calls whose model matches a model listed by the local runtime are
         blocked; other models (e.g. a cloud provider) pass through untouched.
         Fails open on any internal error: worst case the model reloads, which
         the user can fix with ``/gaming off`` — never a lockout.
@@ -342,14 +521,14 @@ class GamingMode:
             deadline = time.time() + UNLOAD_WAIT_S
             while self.active:
                 info = self._info()
-                if not info or not server.pid_alive(info["pid"]):
+                if not info or not server.server_alive(info):
                     break
                 try:
                     busy = server.is_busy(info, self.models)
                 except Exception:
                     busy = False
                 if not busy:
-                    # The router busy flag is idle while a turn executes
+                    # The runtime busy flag is idle while a turn executes
                     # tools; a local-model turn still running would reload the
                     # model the moment it is unloaded. Wait for those too.
                     busy = self._local_turn_running()
@@ -360,9 +539,9 @@ class GamingMode:
                 time.sleep(BUSY_POLL_S)
 
             info = self._info()
-            if not info or not server.pid_alive(info["pid"]):
+            if not info or not server.server_alive(info):
                 self._set("unloaded", True)
-                self._set("note", "router is no longer running; nothing to unload")
+                self._set("note", "runtime is no longer running; nothing to unload")
                 return
             if not self.active:  # user turned gaming mode off while we were waiting
                 return
@@ -383,7 +562,7 @@ class GamingMode:
                     if all(statuses.get(i) not in (*server.RESIDENT, "sleeping") for i in ids):
                         break
                 except server.RouterError:
-                    break  # router gone == freed
+                    break  # runtime gone == freed
                 time.sleep(2)
             else:
                 confirmed = False
@@ -397,6 +576,32 @@ class GamingMode:
             self._set("note", f"unload problem: {e}")
 
     # ---------------- in-flight turn stopping (Hermes 1.0.0) ----------------
+    def _running_items(self) -> "list | None":
+        """Live ``(key, agent)`` pairs for sessions with a running turn
+        (incl. pending sentinels), or ``None`` when no in-process gateway is
+        visible (unit tests, a bare CLI) or no usable runner API exists.
+
+        Prefers the current runner API (``_running_agent_items()``) and falls
+        back to the legacy ``_running_agents`` dict on older Hermes builds.
+        On the refactored 1.0.0 runner that attribute is a dict-*like*
+        ``SessionFieldView`` (not a ``dict``), so an ``isinstance(dict)``
+        check alone silently no-ops — that is what killed the in-flight stop
+        in v0.3.0 (fixed v0.3.2).
+        """
+        runner = _gateway_runner()
+        if runner is None:
+            return None
+        try:
+            items = runner._running_agent_items()
+            if isinstance(items, list):
+                return items
+        except Exception:
+            pass
+        agents = getattr(runner, "_running_agents", None)
+        if isinstance(agents, dict):
+            return list(agents.items())
+        return None
+
     def _interrupt_session(self, kwargs: dict) -> "str | None":
         """Stop the caller's running *local-model* turn with the same hard
         interrupt the Stop button uses (``agent.interrupt_compat``): paused,
@@ -421,9 +626,8 @@ class GamingMode:
         if not session_key and not session_id:
             return None
 
-        runner = _gateway_runner()
-        agents = getattr(runner, "_running_agents", None) if runner is not None else None
-        if not isinstance(agents, dict):
+        items = self._running_items()
+        if items is None:
             return None
         try:
             from gateway.run import _AGENT_PENDING_SENTINEL
@@ -433,9 +637,10 @@ class GamingMode:
         # The session map may key the running agent by the plain session key
         # or by the detached "running" key; the exact format is an internal
         # detail, so also scan for the caller's session id.
+        by_key = {key: agent for key, agent in items}
         candidates: "list[str]" = []
         if session_id:
-            for key, agent in list(agents.items()):
+            for key, agent in items:
                 if getattr(agent, "session_id", None) == session_id:
                     candidates.append(key)
         if session_key not in candidates:
@@ -445,7 +650,7 @@ class GamingMode:
         local = {m.lower() for m in self.models}
         deadline = time.time() + INTERRUPT_WAIT_S
         for candidate in candidates:
-            agent = agents.get(candidate)
+            agent = by_key.get(candidate)
             if agent is None:
                 continue
             if agent is _AGENT_PENDING_SENTINEL:
@@ -453,7 +658,7 @@ class GamingMode:
                 # adopt so the interrupt lands on the real agent.
                 while time.time() < deadline:
                     time.sleep(INTERRUPT_POLL_S)
-                    agent = agents.get(candidate)
+                    agent = {k: a for k, a in (self._running_items() or [])}.get(candidate)
                     if agent is None or agent is not _AGENT_PENDING_SENTINEL:
                         break
                 if agent is None or agent is _AGENT_PENDING_SENTINEL:
@@ -498,6 +703,51 @@ class GamingMode:
             log.exception("gaming-mode: interrupt of the calling agent failed")
         return i18n.t("turn_stop_failed")
 
+    def _stop_all_local_turns(self, exclude_keys: set,
+                              exclude_ids: set) -> "list[str]":
+        """v0.4.0: stop every running local-model turn *other* than the
+        caller's session (identified by the keys/ids in ``exclude_*`` — the
+        caller was already handled by :meth:`_interrupt_session`). Each
+        stopped session is recorded in ``stopped_sessions`` so ``off``
+        auto-resumes it — one ``on`` pauses the whole local workload.
+        Cloud-model turns and pending (starting) turns are left alone: the
+        unload's busy-wait bounds them out. Never fatal: a missing runner
+        (tests, a bare CLI) or any error returns whatever could be stopped.
+
+        Returns the session keys of the sessions that were stopped.
+        """
+        stopped = []
+        items = self._running_items()
+        if not items:
+            return stopped
+        try:
+            from gateway.run import _AGENT_PENDING_SENTINEL
+        except Exception:
+            _AGENT_PENDING_SENTINEL = None
+        local = {m.lower() for m in self.models}
+        turn_stopped = i18n.t("turn_stopped")
+        try:
+            for key, agent in items:
+                if not isinstance(key, str) or not key.strip():
+                    continue
+                if key.strip() in exclude_keys:
+                    continue
+                if agent is None or agent is _AGENT_PENDING_SENTINEL:
+                    continue  # starting turn: the busy-wait lets it run out
+                sid = getattr(agent, "session_id", None)
+                if isinstance(sid, str) and sid.strip() in exclude_ids:
+                    continue  # the caller's own turn under a detached key
+                m = getattr(agent, "model", None)
+                if not (isinstance(m, str) and m.lower() in local):
+                    continue  # cloud-model turn: no VRAM at stake
+                if self._interrupt_agent(agent) == turn_stopped:
+                    stopped.append(key.strip())
+                    self._record_paused(key.strip(), sid)
+        except Exception:
+            log.exception("gaming-mode: stop-all-local failed; %d stopped so far",
+                          len(stopped))
+        return stopped
+
     def _local_turn_running(self) -> bool:
         """True while any gateway session has a running (or starting) turn
         whose agent targets a router model. The router busy flag alone cannot
@@ -508,9 +758,8 @@ class GamingMode:
         runner = _gateway_runner()
         if runner is None:
             return False
-        try:
-            items = runner._running_agent_items()
-        except Exception:
+        items = self._running_items()
+        if items is None:
             return False
         try:
             from gateway.run import _AGENT_PENDING_SENTINEL
@@ -559,7 +808,7 @@ class GamingMode:
                 self._set_active(False, unloaded=False, note="auto-off")
                 log.warning("gaming-mode: daily auto-off fired (deadline %s)",
                             target.strftime("%H:%M"))
-                self._notify_auto_off("timer")
+                self._resume_paused_background("timer")
                 continue
             time.sleep(min(TIMER_TICK_S, max(1.0, (target - now).total_seconds())))
 
@@ -604,6 +853,10 @@ class GamingMode:
         catch-up runs *before* the timer is armed so it always wins the race and
         sets its own note; the armed loop then idles until the mode is on again."""
         try:
+            # v0.4.0: the v0.1.4 auto-off notification is gone — drop its
+            # legacy state so the store stays clean
+            self._set("notify_session_key", None)
+            self._set("notify_platform", None)
             if self.active:
                 if self._catchup_auto_off():
                     self._start_timer()  # re-arm for future sessions; idles now
@@ -630,63 +883,9 @@ class GamingMode:
         if sched is not None and dt.datetime.now() >= sched:
             self._set_active(False, unloaded=False, note=i18n.t("auto_off_catchup"))
             log.warning("gaming-mode: boot catch-up fired (auto-off already elapsed)")
-            self._notify_auto_off("catchup")
+            self._resume_paused_background("catchup")
             return True
         return False
-
-    # ---------------- auto-off notification (v0.1.4) ----------------
-    def _record_notify_target(self, kwargs: dict) -> None:
-        """Persist the session that sent ``/gaming on`` as the auto-off
-        notification target. The dispatch passes the same context kwargs on
-        every surface (Telegram, Web UI, TUI); a missing key is a no-op."""
-        key = kwargs.get("session_key") if isinstance(kwargs, dict) else None
-        if not isinstance(key, str) or not key.strip():
-            return
-        self._set("notify_session_key", key)
-        plat = kwargs.get("platform")
-        if plat:
-            self._set("notify_platform", str(plat))
-        log.info("gaming-mode: auto-off notification target -> platform %s", plat or "?")
-
-    def _notify_auto_off(self, source: str) -> None:
-        """After an auto-off, inject the status command into the chat that sent
-        ``/gaming on``. It is a slash dispatch: no LLM turn, no model load, on
-        whatever surface the chat lives on. Never fatal: no registered target
-        or a rejected injection is logged, not raised."""
-        key = self.notify_session_key
-        if not key or self._ctx is None:
-            log.info("gaming-mode: auto-off (%s): no chat notification "
-                     "(no target registered or no host)", source)
-            return
-        plat = self._get("notify_platform") or "?"
-        # The boot catch-up fires at plugin load, before inbound is ready: give
-        # the gateway a moment. The timer path fires in a live gateway: settle
-        # only briefly.
-        wait_s = NOTIFY_BOOT_WAIT_S if source == "catchup" else NOTIFY_TIMER_WAIT_S
-
-        def _deliver():
-            if wait_s:
-                time.sleep(wait_s)
-            for attempt in (1, 2):
-                try:
-                    ok = bool(self._ctx.inject_message(
-                        NOTIFY_STATUS_CMD, **{"session_key": key}))
-                except Exception:
-                    log.exception("gaming-mode: auto-off (%s) notification "
-                                  "attempt %d crashed", source, attempt)
-                    ok = False
-                if ok:
-                    log.info("gaming-mode: auto-off (%s) status posted "
-                             "(platform %s, session %s)", source, plat, key)
-                    return
-                log.warning("gaming-mode: auto-off (%s) notification attempt %d "
-                            "rejected (platform %s, session %s)",
-                            source, attempt, plat, key)
-                if attempt == 1:
-                    time.sleep(NOTIFY_RETRY_WAIT_S)
-            log.warning("gaming-mode: auto-off (%s) notification gave up", source)
-
-        self._background(_deliver, f"gaming-mode-notify-{source}")
 
     # ---------------- adapters (tool / slash command) ----------------
     def _run(self, cmd: str, hour: int | None = None, minute: int | None = None,
@@ -745,9 +944,6 @@ class GamingMode:
         cmd = parts[0].lower()
         if cmd in ("on", "off", "status"):
             res = self._run(cmd, on_kwargs=kwargs)
-            if cmd == "on" and res.get("success"):
-                # v0.1.4: remember this chat as the auto-off notification target
-                self._record_notify_target(kwargs)
         elif cmd == "auto":
             if len(parts) >= 2 and parts[1] == "off":
                 res = self._run("auto", disable=True)
@@ -782,10 +978,18 @@ class GamingMode:
             bits.append(f"RAM available {ram['available']} of {ram['total']}")
         server = st.get("server") or {}
         srv = "server down" if not server.get("present") else (
-            "server ok" if server.get("pid_alive") else "server pid gone")
+            "server ok" if server.get("pid_alive") else "server gone")
+        paused = st.get("paused_work")
+        if paused:
+            if len(paused) == 1:
+                paused_part = i18n.t("paused_work_line", chat=paused[0])
+            else:
+                paused_part = i18n.t("paused_work_count", n=len(paused),
+                                     chats=", ".join(paused))
+        else:
+            paused_part = ""
         return (f"mode: {'ON' if st['active'] else 'off'} | unloaded: {st['unloaded']} | "
                 f"since: {st['since']} | auto-off: {st['auto_off']} | {srv} | "
                 f"models: {models} | " + (", ".join(bits) if bits else "memory: n/a")
                 + (f" | note: {st['note']}" if st.get("note") else "")
-                + (f" | " + i18n.t("paused_work_line", chat=st["paused_work"])
-                   if st.get("paused_work") else ""))
+                + (f" | {paused_part}" if paused_part else ""))

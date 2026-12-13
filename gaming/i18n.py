@@ -51,7 +51,8 @@ _M = {
         "unloaded ({models}); no VRAM to free."
     ),
     "on_no_runtime": (
-        "No local model runtime found (no llama.cpp server) \u2014 there is nothing to "
+        "No local model runtime found (no Strata engine or llama.cpp server) "
+        "\u2014 there is nothing to "
         "pause. Enable a local runtime first."
     ),
     "on_server_error": (
@@ -72,15 +73,45 @@ _M = {
         "\u26a0 A running work could not be stopped; the model will be unloaded "
         "when the turn ends on its own."
     ),
+    "on_paused_one": (
+        "Also paused in {chat} — it resumes automatically when you send "
+        "`/gaming off` (or send a message in that chat to resume it earlier)."
+    ),
+    "on_paused_many": (
+        "Also paused in {n} other chats: {chats} — they resume automatically "
+        "when you send `/gaming off`."
+    ),
     "paused_work_line": (
-        "Paused work in {chat} \u2014 send a message in that chat to resume it."
+        "Paused work in {chat} \u2014 it resumes automatically when you send "
+        "`/gaming off` (or send a message in that chat to resume it earlier)."
+    ),
+    "paused_work_count": (
+        "Paused work in {n} chats: {chats} \u2014 they resume automatically when "
+        "you send `/gaming off`."
+    ),
+    # v0.3.1 auto-resume: the user message injected into each paused session
+    # when gaming mode turns off (read by the model, any language works)
+    "resume_prompt": (
+        "Gaming mode just turned off. Resume the work that was paused: "
+        "continue from where you were interrupted."
+    ),
+    "off_resumed": (
+        "Paused work now resumes automatically in {n} chat(s): {chats}."
+    ),
+    "off_resumed_manual": (
+        "Already resumed by hand (a turn was running) \u2014 no action needed: "
+        "{chats}."
+    ),
+    "off_resume_denied": (
+        "Auto-resume was not possible for: {chats} \u2014 send a message in those "
+        "chats to resume the work. To enable auto-resume, set "
+        "plugins.entries.gaming-mode.allow_gateway_injection: true."
     ),
     "auto_set": "Auto-off set: gaming mode turns itself off every day at {time} (local time).",
     "auto_disabled": "Auto-off disabled.",
     "auto_status": "Auto-off: {value}.",
     "auto_bad_time": "Invalid auto-off time: use HH:MM (hour 0-23, minute 0-59), e.g. 05:30.",
     "auto_off_catchup": "Gaming mode was ON but its auto-off time had already passed, so it was turned off automatically.",
-    "auto_off_fired": "Gaming mode turned off automatically (auto-off {time}). The model reloads on the first request.",
     "status_header": "Gaming mode status",
     "cmd_help": "Usage: /gaming on | off | status | auto [HH[:MM]] | auto off",
     "cmd_bad": "Unrecognized command. {help}",

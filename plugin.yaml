@@ -1,11 +1,11 @@
 name: gaming-mode
-version: 0.3.0
+version: 0.5.0
 manifest_version: 2
-description: "Pause local llama.cpp inference to free VRAM for gaming. /gaming on blocks new model turns, stops the running local-model turn in the calling chat (paused, resumable — Hermes 1.0.0), and unloads the model; /gaming off resumes sessions. Includes live status, a daily auto-off, and a chat notification when the auto-off fires."
+description: "Pause local inference (Strata or llama.cpp) to free VRAM for gaming. /gaming on blocks new model turns and stops every running local-model turn in all chats (paused, resumable — Hermes 1.0.0), then unloads the model; /gaming off auto-resumes the paused work (injected continue per paused chat). Includes live status, a daily auto-off, and a dashboard badge."
 author: Essemito2
 license: MIT
 homepage: https://github.com/Essemito2/gaming-mode
-tags: [local-models, llamacpp, vram, gaming]
+tags: [local-models, strata, llamacpp, vram, gaming]
 requires_hermes: ">=0.23.0"
 provides_tools:
   - gaming

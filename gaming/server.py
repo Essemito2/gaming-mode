@@ -1,15 +1,33 @@
-"""Minimal llama.cpp router client (stdlib only).
+"""Local model runtime client (stdlib only): Strata or the llama.cpp router.
 
-The endpoints mirror what Hermes' own local-runtime supervisor uses, so the
-plugin depends on nothing but the HTTP API the runtime already exposes:
+Two runtimes are supported; :func:`server_info` detects a running **Strata**
+engine first and falls back to the Hermes-managed **llama.cpp router**.
+
+Strata — engine instance files ``~/.strata/data/native-instances/*.json``
+(``{host, port, api_key, model_name, ...}``; the newest mtime is the live
+instance — Strata rewrites the file and restarts the engine on every settings
+change). ``base`` = ``http://host:port``:
+
+    GET  /health                  liveness + load state (no auth needed)
+    GET  /status                  {"busy": bool, "queued": int, ...} (Bearer key)
+    GET  /v1/models               listed models + status.value ("loaded"/"unloaded")
+    POST /unload?wait=<s>         frees VRAM; the engine waits out a running
+                                  request up to <s> instead of answering busy;
+                                  409 = still busy. Needs the Bearer key and a
+                                  JSON body (the engine's CSRF guard requires
+                                  the content type). Unloading keeps the spawn
+                                  config: the model reloads on the next request.
+
+llama.cpp router — ``runtimes/llamacpp/server.json``. The endpoints mirror
+what Hermes' own local-runtime supervisor uses:
 
     GET  /models                       staged models + status
     GET  /slots?model=..&autoload=false   per-slot is_processing (400 = not loaded)
     GET  /metrics?model=..&autoload=false  llamacpp:requests_processing
     POST /models/unload  {"model": id}  frees VRAM (can take a while for big models)
 
-``autoload=false`` matters: without it, a status read that names an unloaded
-model would make the router load it straight back.
+``autoload=false`` matters (router): without it, a status read that names an
+unloaded model would make the router load it straight back.
 """
 from __future__ import annotations
 
@@ -22,7 +40,10 @@ from urllib.request import Request, urlopen
 
 
 class RouterError(Exception):
-    """The router is unreachable or answered an error."""
+    """The runtime is unreachable or answered an error.
+
+    Name kept for backwards compatibility — it covers both runtimes.
+    """
 
 
 def hermes_home_candidates() -> list[Path]:
@@ -47,8 +68,84 @@ def hermes_home_candidates() -> list[Path]:
     return out
 
 
-def server_info(path: str | os.PathLike | None = None) -> dict | None:
-    """Return ``{base, key, pid}`` for the local llama.cpp router, or None."""
+# ---------------- Strata ----------------
+
+def strata_instances_dir() -> Path:
+    """Where Strata keeps its engine instance files. ``HERMES_GAMING_STRATA_DIR``
+    overrides it (tests point this at a fixture directory)."""
+    env = os.environ.get("HERMES_GAMING_STRATA_DIR")
+    if env:
+        return Path(env)
+    return Path.home() / ".strata" / "data" / "native-instances"
+
+
+def _strata_candidates() -> list[dict]:
+    """Strata instance files as runtime infos, newest first. Strata rewrites
+    the file and restarts the engine on every settings change, so the newest
+    mtime is the live instance; stale files for the same engine (older keys)
+    are rejected by the key check in :func:`_strata_probe`."""
+    try:
+        files = sorted(strata_instances_dir().glob("*.json"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    out = []
+    for p in files:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        try:
+            port = int(data.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not port:
+            continue
+        host = str(data.get("host") or "127.0.0.1")
+        out.append({"base": f"http://{host}:{port}",
+                    "key": data.get("api_key") or "",
+                    "pid": 0,
+                    "runtime": "strata",
+                    "model": data.get("model_name") or "",
+                    "instance": p.name})
+    return out
+
+
+def _strata_probe(c: dict) -> bool:
+    """True if the engine at ``c`` is up and its api_key is accepted.
+
+    /health needs no auth; a definitive 401 on /status means the key is stale
+    (an older instance file) and rejects the candidate — any other /status
+    result (engine starting, model unloaded, unreachable) keeps it: health
+    already proved the process is up."""
+    try:
+        with urlopen(Request(c["base"] + "/health"), timeout=2.5) as r:
+            if r.status != 200:
+                return False
+    except (HTTPError, URLError, OSError):
+        return False
+    headers = {"Authorization": "Bearer " + c["key"]} if c["key"] else {}
+    try:
+        with urlopen(Request(c["base"] + "/status", headers=headers), timeout=3.0) as r:
+            return r.status == 200
+    except HTTPError as e:
+        return e.code != 401
+    except (URLError, OSError):
+        return True
+
+
+def strata_info() -> dict | None:
+    """Detect a running Strata engine, or None."""
+    for c in _strata_candidates():
+        if _strata_probe(c):
+            return c
+    return None
+
+
+# ---------------- discovery ----------------
+
+def _router_server_info(path: str | os.PathLike | None = None) -> dict | None:
+    """Return ``{base, key, pid, runtime}`` for the llama.cpp router, or None."""
     if path:
         paths = [Path(path)]
     else:
@@ -63,9 +160,18 @@ def server_info(path: str | os.PathLike | None = None) -> dict | None:
             base = base[: -len("/v1")]
         if not base:
             continue
-        return {"base": base, "key": data.get("api_key") or "", "pid": int(data.get("pid") or 0)}
+        return {"base": base, "key": data.get("api_key") or "",
+                "pid": int(data.get("pid") or 0), "runtime": "llamacpp"}
     return None
 
+
+def server_info(path: str | os.PathLike | None = None) -> dict | None:
+    """Return ``{base, key, pid, runtime}`` for the local model runtime — a
+    running Strata engine first, then the llama.cpp router — or None."""
+    return strata_info() or _router_server_info(path)
+
+
+# ---------------- HTTP ----------------
 
 def _http(info: dict, method: str, path: str, body: dict | None = None,
           timeout: float = 30.0, raw: bool = False):
@@ -84,7 +190,7 @@ def _http(info: dict, method: str, path: str, body: dict | None = None,
     except HTTPError as e:
         raise RouterError(f"HTTP {e.code} for {method} {path}") from e
     except (URLError, OSError) as e:
-        raise RouterError(f"cannot reach router at {info['base']}: {e}") from e
+        raise RouterError(f"cannot reach runtime at {info['base']}: {e}") from e
     if raw:
         return text
     try:
@@ -101,8 +207,12 @@ def child_query(model_id: str) -> str:
 RESIDENT = ("loaded", "ready")
 
 
+# ---------------- operations ----------------
+
 def list_models(info: dict) -> list:
-    return _http(info, "GET", "/models").get("data", [])
+    """Listed models. Strata: /v1/models (Bearer key); router: /models."""
+    path = "/v1/models" if info.get("runtime") == "strata" else "/models"
+    return _http(info, "GET", path).get("data", [])
 
 
 def model_status(m: dict) -> str | None:
@@ -110,17 +220,27 @@ def model_status(m: dict) -> str | None:
 
 
 def models_by_status(info: dict) -> dict:
-    """{model_id: status_value} for every staged model."""
+    """{model_id: status_value} for every listed model."""
     return {m["id"]: model_status(m) for m in list_models(info) if m.get("id")}
 
 
 def is_busy(info: dict, model_ids: list | None = None) -> bool:
-    """True if a loaded model is processing a request.
+    """True if the runtime is processing a request.
 
-    Mirrors the supervisor's tri-state idle probe, collapsed to bool: a failed
-    probe is treated as *not busy* here (worst case we unload one request early
-    into "unloading" and the verify loop waits it out; never the other way).
+    Strata: its own ``/status`` (``busy`` / ``queued``). Router: mirrors the
+    supervisor's tri-state idle probe, collapsed to bool. A failed probe is
+    treated as *not busy* (worst case we unload one request early into
+    "unloading" and the verify loop waits it out; never the other way).
     """
+    if info.get("runtime") == "strata":
+        try:
+            st = _http(info, "GET", "/status", timeout=5.0)
+        except RouterError:
+            return False
+        if not isinstance(st, dict):
+            return False
+        queued = st.get("queued")
+        return bool(st.get("busy")) or (isinstance(queued, (int, float)) and queued > 0)
     try:
         loaded = [m["id"] for m in list_models(info) if model_status(m) in (*RESIDENT, "sleeping")]
     except RouterError:
@@ -151,8 +271,33 @@ def is_busy(info: dict, model_ids: list | None = None) -> bool:
 
 
 def unload(info: dict, model_id: str, timeout: float = 120.0) -> None:
-    """Ask the router to free the model's VRAM. May take a while (large models)."""
+    """Ask the runtime to free the model's VRAM. May take a while (large models).
+
+    Strata: ``POST /unload?wait=60`` — the engine waits out a running request
+    (up to 60 s) instead of answering busy, then unloads; 409 = still busy.
+    The JSON body satisfies the engine's CSRF guard. Unloading keeps the spawn
+    config, so the model reloads on the next request. Router: the same
+    ``POST /models/unload`` Hermes' local-runtime supervisor uses.
+    """
+    if info.get("runtime") == "strata":
+        _http(info, "POST", "/unload?wait=60", body={}, timeout=max(timeout, 90.0))
+        return
     _http(info, "POST", "/models/unload", body={"model": model_id}, timeout=timeout)
+
+
+def server_alive(info: dict) -> bool:
+    """Runtime liveness. Strata: the engine answers /health while up (any HTTP
+    response counts — a degraded engine is still a running process). Router:
+    pid check (the supervisor restarts it)."""
+    if info.get("runtime") == "strata":
+        try:
+            with urlopen(Request(info["base"] + "/health"), timeout=2.5) as r:
+                return True
+        except HTTPError:
+            return True
+        except (URLError, OSError):
+            return False
+    return pid_alive(info.get("pid") or 0)
 
 
 def pid_alive(pid: int) -> bool:

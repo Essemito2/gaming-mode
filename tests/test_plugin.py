@@ -1,7 +1,8 @@
 """Unit tests for gaming-mode. Run with:  python -m unittest discover -s tests -v
 
-Uses a stub llama.cpp router (real HTTP server, in-process) and a dict-backed
-state, so the whole plugin logic is exercised without any Hermes import.
+Uses stub local runtimes — a llama.cpp router and a Strata engine (real HTTP
+servers, in-process) — and a dict-backed state, so the whole plugin logic is
+exercised without any Hermes import.
 """
 from __future__ import annotations
 
@@ -100,6 +101,13 @@ class PluginBase(unittest.TestCase):
         FakeRouter.unload_calls = 0
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
+        # hermetic: no real Strata instances may leak into these llama.cpp tests
+        _empty_strata = self.tmp / "no-strata"
+        _empty_strata.mkdir()
+        _strata_env = unittest.mock.patch.dict(
+            os.environ, {"HERMES_GAMING_STRATA_DIR": str(_empty_strata)})
+        _strata_env.start()
+        self.addCleanup(_strata_env.stop)
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
         self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._t.start()
@@ -314,6 +322,12 @@ class TestGamingMode(PluginBase):
 
 
 class TestCatchup(unittest.TestCase):
+    def setUp(self):
+        # hermetic: recovery must not detect a real Strata engine
+        _env = unittest.mock.patch.dict(os.environ, {"HERMES_GAMING_STRATA_DIR": "/nonexistent"})
+        _env.start()
+        self.addCleanup(_env.stop)
+
     def _gm(self, since, auto_minutes):
         gm = core.GamingMode(state=FakeState(), server_info_path=Path("missing"))
         gm._set("active", True)
@@ -493,121 +507,6 @@ class TestI18n(unittest.TestCase):
             self.assertEqual(self.i18n.t("off_already"), "Gaming mode is already OFF.")
 
 
-class TestAutoOffNotify(PluginBase):
-    """v0.1.4: the chat that sent /gaming on gets the status command when the
-    auto-off fires (timer tick or boot catch-up)."""
-
-    class FakeCtx:
-        def __init__(self, ok=True):
-            self.ok = ok
-            self.calls = []
-
-        def inject_message(self, content, role="user", **kw):
-            self.calls.append((content, dict(kw)))
-            return self.ok
-
-    def _gm(self, ctx=None, server_json=None):
-        # live stub router by default so that `on` really succeeds
-        gm = core.GamingMode(state=FakeState(),
-                             server_info_path=server_json or self.json_path,
-                             spawn=lambda fn, name: fn(), ctx=ctx)
-        return gm
-
-    def test_on_records_notify_target(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm.handle_command("on", session_key="telegram:dm:123", platform="telegram")
-        self.assertEqual(gm.notify_session_key, "telegram:dm:123")
-        self.assertEqual(gm._get("notify_platform"), "telegram")
-
-    def test_on_without_session_key_is_a_noop(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm.handle_command("on")
-        self.assertIsNone(gm.notify_session_key)
-
-    def test_reon_updates_target(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
-        gm.handle_command("on", session_key="api_server:web42", platform="api_server")
-        self.assertEqual(gm.notify_session_key, "api_server:web42")
-        self.assertEqual(gm._get("notify_platform"), "api_server")
-
-    def test_status_does_not_change_target(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
-        gm.handle_command("status", session_key="api_server:other")
-        self.assertEqual(gm.notify_session_key, "telegram:dm:1")
-
-    def test_timer_fire_notifies_target_chat(self):
-        import datetime as dt
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        now = dt.datetime.now()
-        out = gm.handle_command("on", session_key="telegram:dm:1", platform="telegram")
-        self.assertIn("Gaming mode ON", out)
-        gm._set("since", time.time() - 3600)  # pretend it was on an hour ago
-        gm.op_auto(hour=now.hour, minute=now.minute)
-        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0):
-            gm._start_timer()
-            self.assertTrue(self.wait_for(lambda: not gm.active, timeout=15),
-                            "auto-off did not fire")
-            self.assertTrue(self.wait_for(lambda: ctx.calls, timeout=5),
-                            "no status command was injected")
-        self.assertEqual(ctx.calls[0][0], core.NOTIFY_STATUS_CMD)
-        self.assertEqual(ctx.calls[0][1], {"session_key": "telegram:dm:1"})
-
-    def test_fire_without_target_does_not_inject(self):
-        import datetime as dt
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        now = dt.datetime.now()
-        gm._set("active", True)
-        gm._set("since", time.time() - 3600)
-        gm._set("models", ["TestModel-7B"])
-        gm.op_auto(hour=now.hour, minute=now.minute)  # arms the timer (on already)
-        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0):
-            self.assertTrue(self.wait_for(lambda: not gm.active, timeout=15),
-                            "auto-off did not fire")
-            time.sleep(0.3)
-        self.assertEqual(ctx.calls, [])
-
-    def test_rejected_injection_retries_once_then_gives_up(self):
-        ctx = self.FakeCtx(ok=False)
-        gm = self._gm(ctx)
-        gm._set("notify_session_key", "telegram:dm:1")
-        with unittest.mock.patch.object(core, "NOTIFY_TIMER_WAIT_S", 0.0), \
-             unittest.mock.patch.object(core, "NOTIFY_RETRY_WAIT_S", 0.0):
-            gm._notify_auto_off("timer")
-        self.assertEqual(len(ctx.calls), 2)  # attempt + one retry, then give up
-
-    def test_catchup_notifies_target_chat(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm._set("active", True)
-        gm._set("since", time.time() - 3 * 86400)  # on days ago -> long past
-        gm._set("auto_minutes", 12 * 60)
-        gm._set("notify_session_key", "api_server:web42")
-        with unittest.mock.patch.object(core, "NOTIFY_BOOT_WAIT_S", 0.0):
-            gm.recover_on_load()
-        self.assertFalse(gm.active)
-        self.assertEqual(ctx.calls[0][0], core.NOTIFY_STATUS_CMD)
-        self.assertEqual(ctx.calls[0][1], {"session_key": "api_server:web42"})
-
-    def test_catchup_without_target_does_not_inject(self):
-        ctx = self.FakeCtx()
-        gm = self._gm(ctx)
-        gm._set("active", True)
-        gm._set("since", time.time() - 3 * 86400)
-        gm._set("auto_minutes", 12 * 60)
-        with unittest.mock.patch.object(core, "NOTIFY_BOOT_WAIT_S", 0.0):
-            gm.recover_on_load()
-        self.assertFalse(gm.active)
-        self.assertEqual(ctx.calls, [])
-
-
 class TestVram(unittest.TestCase):
     """vram.py probes: PATH check on the binary only, sysfs fallback layout
     and counter units (KB on older kernels, bytes on newer ones)."""
@@ -779,6 +678,38 @@ class TestInFlightStop(PluginBase):
             self.interrupts.append(message)
             if self._on_stop is not None:
                 self._on_stop()
+
+    class RefactoredRunner:
+        """Mimics the refactored Hermes 1.0.0 runner (SessionState): the
+        ``_running_agents`` attribute is a dict-*like* view that is NOT a
+        ``dict`` (a ``SessionFieldView`` with ``__slots__``), and the live
+        pairs only come from ``_running_agent_items()``. This is the v0.3.2
+        regression seam: the old ``isinstance(agents, dict)`` check silently
+        no-opped against exactly this shape while the dict-based fakes kept
+        passing."""
+
+        class _View:
+            __slots__ = ("_runner",)
+
+            def __init__(self, runner):
+                self._runner = runner
+
+            def __getitem__(self, key):
+                return self._runner._agents[key]
+
+            def __contains__(self, key):
+                return key in self._runner._agents
+
+        def __init__(self):
+            self._agents = {}
+            self.sentinel = object()
+
+        @property
+        def _running_agents(self):
+            return self._View(self)
+
+        def _running_agent_items(self):
+            return list(self._agents.items())
 
     @contextlib.contextmanager
     def _fake_gateway(self, runner):
@@ -987,6 +918,662 @@ class TestInFlightStop(PluginBase):
         self.assertIn("telegram:1:main", out)
         gm._set("stopped_session_key", None)
         self.assertNotIn("telegram:1:main", gm.handle_command("status"))
+
+    # v0.3.2: the refactored 1.0.0 runner exposes a dict-like (non-dict)
+    # ``_running_agents`` view; the in-flight stop must work through
+    # ``_running_agent_items()`` against exactly that shape.
+    def test_interrupt_session_refactored_runner_by_key(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r1")
+        runner._agents["agent:main:local:dm:x"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:local:dm:x", "session_id": "sid-r1"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_refactored_runner_by_session_id(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        # the session map may key the agent by a detached "running" key
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r2")
+        runner._agents["detached:running:xyz"] = agent
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:telegram:dm:1", "session_id": "sid-r2"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_interrupt_session_refactored_runner_pending_adopts(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        runner._agents["agent:main:local:dm:p"] = runner.sentinel
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-r3")
+        threading.Timer(0.5, lambda: runner._agents.__setitem__("agent:main:local:dm:p", agent)).start()
+        with self._fake_gateway(runner):
+            note = gm._interrupt_session(
+                {"session_key": "agent:main:local:dm:p", "session_id": "sid-r3"})
+        self.assertIn("stopped", note)
+        self.assertEqual(len(agent.interrupts), 1)
+
+    def test_local_turn_running_refactored_runner(self):
+        gm = self._gm_with_models()
+        runner = self.RefactoredRunner()
+        with self._fake_gateway(runner):
+            self.assertFalse(gm._local_turn_running())
+            runner._agents["k1"] = self.FakeAgent("TestModel-7B")
+            self.assertTrue(gm._local_turn_running())
+            runner._agents["k1"] = runner.sentinel
+            self.assertTrue(gm._local_turn_running())
+            runner._agents["k2"] = self.FakeAgent("claude-sonnet-4")
+            runner._agents.pop("k1")
+            self.assertFalse(gm._local_turn_running())
+
+
+class TestAutoResume(PluginBase):
+    """v0.3.1: when gaming mode ends (``off`` / auto-off / boot catch-up) the
+    paused sessions get an injected ``continue`` user message so the work
+    resumes without the user pinging every chat. Covered end-to-end."""
+
+    class FakeCtx:
+        def __init__(self, ok=True, raise_exc=False):
+            self.ok = ok
+            self.raise_exc = raise_exc
+            self.calls = []
+
+        def inject_message(self, content, role="user", **kw):
+            if self.raise_exc:
+                raise RuntimeError("injection exploded")
+            self.calls.append((content, dict(kw)))
+            return self.ok
+
+    class FakeRunner:
+        def __init__(self):
+            self._agents = {}
+            self.sentinel = object()
+
+        @property
+        def _running_agents(self):
+            # _interrupt_session reads the live session map through this
+            return self._agents
+
+        def _running_agent_items(self):
+            return list(self._agents.items())
+
+    class FakeAgent:
+        def __init__(self, model, session_id=None):
+            self.model = model
+            self.session_id = session_id
+            self.interrupts = []
+            self._on_stop = None
+
+        def hard_interrupt(self, message=None):
+            self.interrupts.append(message)
+            if self._on_stop is not None:
+                self._on_stop()
+
+    @contextlib.contextmanager
+    def _fake_gateway(self, runner):
+        import types
+        pkg = types.ModuleType("gateway")
+        run = types.ModuleType("gateway.run")
+        # the live-runner reference core resolves (gateway.run points it at a
+        # weakref of the runner when the gateway starts)
+        run._gateway_runner_ref = lambda: runner
+        run._AGENT_PENDING_SENTINEL = runner.sentinel
+        pkg.run = run
+        saved = {name: sys.modules.get(name) for name in ("gateway", "gateway.run")}
+        sys.modules["gateway"] = pkg
+        sys.modules["gateway.run"] = run
+        try:
+            yield
+        finally:
+            for name, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = mod
+
+    def _gm(self, ctx=None):
+        def inline(fn, name):
+            fn()
+        return core.GamingMode(state=FakeState(), server_info_path=self.json_path,
+                               spawn=inline, ctx=ctx)
+
+    # ---- paused_sessions / _record_paused / _clear_paused ----
+
+    def test_paused_sessions_reads_list_and_legacy(self):
+        gm = self._gm()
+        gm._set("stopped_sessions", [
+            {"key": "telegram:1:main", "id": "sid-1"},
+            {"key": "telegram:2:main"},
+        ])
+        self.assertEqual(gm.paused_sessions, [
+            {"key": "telegram:1:main", "id": "sid-1"},
+            {"key": "telegram:2:main", "id": None},
+        ])
+        # pre-0.3.1 single key merges in when not already listed
+        gm._set("stopped_session_key", "telegram:3:main")
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:1:main", "telegram:2:main", "telegram:3:main"])
+        # ...but never duplicated
+        gm2 = self._gm()
+        gm2._set("stopped_sessions", [{"key": "telegram:9:main", "id": "s"}])
+        gm2._set("stopped_session_key", "telegram:9:main")
+        self.assertEqual([e["key"] for e in gm2.paused_sessions], ["telegram:9:main"])
+        # junk entries (non-dict, blank key) are filtered out
+        gm3 = self._gm()
+        gm3._set("stopped_sessions", ["junk", None, {"key": "  "}, {"key": "ok:1"}])
+        self.assertEqual([e["key"] for e in gm3.paused_sessions], ["ok:1"])
+
+    def test_record_paused_dedupes_and_mirrors_key(self):
+        gm = self._gm()
+        gm._record_paused("telegram:1:main", "sid-1")
+        gm._record_paused("telegram:2:main")
+        # the legacy single key mirrors the FIRST paused chat only
+        self.assertEqual(gm._get("stopped_session_key"), "telegram:1:main")
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:1:main", "telegram:2:main"])
+        # re-recording an existing key backfills a missing id, no duplicate
+        gm._record_paused("telegram:2:main", "sid-2")
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:1:main", "telegram:2:main"])
+        self.assertEqual(gm.paused_sessions[1]["id"], "sid-2")
+        # invalid keys are a no-op
+        gm._record_paused("")
+        gm._record_paused(None)
+        self.assertEqual(len(gm.paused_sessions), 2)
+
+    def test_clear_paused_wipes_both(self):
+        gm = self._gm()
+        gm._record_paused("telegram:1:main", "sid-1")
+        gm._clear_paused()
+        self.assertEqual(gm.paused_sessions, [])
+        self.assertIsNone(gm._get("stopped_session_key"))
+
+    # ---- op_off auto-resume ----
+
+    def test_op_off_resumes_paused_with_ctx(self):
+        ctx = self.FakeCtx(ok=True)
+        gm = self._gm(ctx=ctx)
+        gm._set_active(True, unloaded=True, note="")
+        gm._set("stopped_sessions", [{"key": "telegram:1:main", "id": "sid-1"}])
+        res = gm.op_off()
+        self.assertTrue(res["success"])
+        self.assertFalse(gm.active)
+        # the paused list was cleared
+        self.assertEqual(gm.paused_sessions, [])
+        self.assertIsNone(gm._get("stopped_session_key"))
+        # the continue message was injected into the paused chat
+        self.assertEqual(len(ctx.calls), 1)
+        self.assertEqual(ctx.calls[0][1], {"session_key": "telegram:1:main"})
+        self.assertIn("resumes automatically", res["message"])
+
+    def test_op_off_denied_without_ctx(self):
+        gm = self._gm()  # no ctx -> injection is impossible
+        gm._set_active(True, unloaded=True, note="")
+        gm._set("stopped_sessions", [{"key": "telegram:1:main", "id": "sid-1"}])
+        res = gm.op_off()
+        self.assertTrue(res["success"])
+        self.assertEqual(gm.paused_sessions, [])
+        self.assertIn("not possible", res["message"])
+
+    def test_op_off_injection_crash_is_denied(self):
+        ctx = self.FakeCtx(ok=True, raise_exc=True)
+        gm = self._gm(ctx=ctx)
+        gm._set_active(True, unloaded=True, note="")
+        gm._set("stopped_sessions", [{"key": "telegram:1:main", "id": "sid-1"}])
+        res = gm.op_off()
+        self.assertTrue(res["success"])  # a crash must not break `off`
+        self.assertIn("not possible", res["message"])
+        self.assertEqual(ctx.calls, [])
+
+    def test_op_off_skips_already_running(self):
+        ctx = self.FakeCtx(ok=True)
+        gm = self._gm(ctx=ctx)
+        gm._set_active(True, unloaded=True, note="")
+        gm._set("stopped_sessions", [{"key": "telegram:1:main", "id": "sid-1"}])
+        runner = self.FakeRunner()
+        # the user already resumed it by hand -> a turn is running on that key
+        runner._agents["telegram:1:main"] = self.FakeAgent("TestModel-7B",
+                                                           session_id="sid-1")
+        with self._fake_gateway(runner):
+            res = gm.op_off()
+        self.assertEqual(ctx.calls, [])  # no injection for the running one
+        self.assertIn("Already resumed by hand", res["message"])
+
+    # ---- _session_running ----
+
+    def test_session_running(self):
+        gm = self._gm()
+        entry = {"key": "telegram:1:main", "id": "sid-1"}
+        # no gateway runner -> never "running"
+        self.assertFalse(gm._session_running(entry))
+        runner = self.FakeRunner()
+        with self._fake_gateway(runner):
+            # matched by session key (a live turn)
+            runner._agents["telegram:1:main"] = self.FakeAgent("TestModel-7B")
+            self.assertTrue(gm._session_running(entry))
+            # matched by session id on a detached key
+            runner._agents.clear()
+            runner._agents["detached:xyz"] = self.FakeAgent("TestModel-7B",
+                                                            session_id="sid-9")
+            self.assertTrue(gm._session_running({"key": "telegram:9:main",
+                                                 "id": "sid-9"}))
+            # this session's pending (starting) turn counts
+            runner._agents.clear()
+            runner._agents["telegram:2:main"] = runner.sentinel
+            self.assertTrue(gm._session_running({"key": "telegram:2:main",
+                                                 "id": None}))
+            # another session's pending sentinel does NOT count
+            runner._agents.clear()
+            runner._agents["telegram:8:main"] = runner.sentinel
+            self.assertFalse(gm._session_running({"key": "telegram:8:other",
+                                                  "id": None}))
+            # an unrelated running turn does not count
+            runner._agents.clear()
+            runner._agents["telegram:7:main"] = self.FakeAgent("TestModel-7B",
+                                                               session_id="sid-other")
+            self.assertFalse(gm._session_running({"key": "telegram:3:main",
+                                                  "id": "sid-3"}))
+
+    # ---- status: multiple paused chats ----
+
+    def test_status_shows_multiple_paused(self):
+        gm = self._gm()
+        gm._set("stopped_sessions", [
+            {"key": "telegram:1:main", "id": None},
+            {"key": "api_server:web", "id": None},
+        ])
+        out = gm.handle_command("status")
+        self.assertIn("2 chats", out)
+        self.assertIn("telegram:1:main", out)
+        self.assertIn("api_server:web", out)
+
+    # ---- end-to-end: on stops+records, off resumes ----
+
+    def test_on_off_full_cycle_resumes(self):
+        ctx = self.FakeCtx(ok=True)
+        gm = self._gm(ctx=ctx)
+        runner = self.FakeRunner()
+        key = "telegram:1:main"
+        agent = self.FakeAgent("TestModel-7B", session_id="sid-1")
+        agent._on_stop = lambda: runner._agents.pop(key, None)
+        runner._agents[key] = agent
+        with self._fake_gateway(runner):
+            out = gm.op_on(kwargs={"session_key": key, "session_id": "sid-1"})
+        self.assertTrue(out["success"])
+        self.assertTrue(gm.active)
+        self.assertEqual(len(agent.interrupts), 1)
+        # the paused chat was recorded ...
+        self.assertEqual([e["key"] for e in gm.paused_sessions], [key])
+        self.assertEqual(gm._get("stopped_session_key"), key)
+        # ...and off auto-resumes it with exactly one injected continue
+        res = gm.op_off()
+        self.assertTrue(res["success"])
+        self.assertEqual(len(ctx.calls), 1)
+        self.assertEqual(ctx.calls[0][1], {"session_key": key})
+
+
+class TestStopAllLocal(PluginBase):
+    """v0.4.0: ``on`` stops every running local-model turn in *all* chats
+    (not just the caller's) and records each so ``off`` auto-resumes them.
+    Cloud-model turns and pending (starting) turns are left alone."""
+
+    def _gm(self, spawn_inline=True):
+        return TestInFlightStop._gm(self, spawn_inline)
+
+    def _gm_with_models(self):
+        gm = self._gm()
+        gm._set("models", ["TestModel-7B"])
+        return gm
+
+    def _fake_gateway(self, runner):
+        return TestInFlightStop._fake_gateway(self, runner)
+
+    def test_stop_all_stops_only_other_local_chats(self):
+        FR = TestInFlightStop
+        runner = FR.FakeRunner()
+        agent_a = FR.FakeAgent("TestModel-7B", session_id="sid-a")
+        agent_b = FR.FakeAgent("TestModel-7B", session_id="sid-b")
+        agent_c = FR.FakeAgent("cloud-model", session_id="sid-c")
+        runner._agents["telegram:A:main"] = agent_a
+        runner._agents["telegram:B:main"] = agent_b
+        runner._agents["telegram:C:main"] = agent_c
+        runner._agents["telegram:D:pending"] = runner.sentinel
+        runner._agents["telegram:E:none"] = None
+        gm = self._gm_with_models()
+        with self._fake_gateway(runner):
+            stopped = gm._stop_all_local_turns({"telegram:A:main"}, {"sid-a"})
+        self.assertEqual(stopped, ["telegram:B:main"])
+        self.assertEqual(agent_a.interrupts, [])  # caller excluded
+        self.assertEqual(len(agent_b.interrupts), 1)
+        self.assertEqual(agent_c.interrupts, [])  # cloud untouched
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:B:main"])
+
+    def test_stop_all_without_runner_is_empty(self):
+        gm = self._gm_with_models()
+        with unittest.mock.patch.object(core, "_gateway_runner",
+                                        return_value=None):
+            self.assertEqual(gm._stop_all_local_turns(set(), set()), [])
+
+    def test_stop_all_skips_caller_under_detached_key(self):
+        FR = TestInFlightStop
+        runner = FR.FakeRunner()
+        # the caller's running turn under a detached key (only its
+        # session_id identifies it), plus another local chat
+        caller = FR.FakeAgent("TestModel-7B", session_id="sid-a")
+        other = FR.FakeAgent("TestModel-7B", session_id="sid-b")
+        runner._agents["running:sid-a:main"] = caller
+        runner._agents["telegram:B:main"] = other
+        gm = self._gm_with_models()
+        with self._fake_gateway(runner):
+            stopped = gm._stop_all_local_turns(set(), {"sid-a"})
+        self.assertEqual(stopped, ["telegram:B:main"])
+        self.assertEqual(caller.interrupts, [])
+        self.assertEqual(len(other.interrupts), 1)
+
+    def test_stop_all_interrupt_failure_not_fatal(self):
+        FR = TestInFlightStop
+        runner = FR.FakeRunner()
+
+        class Boom(FR.FakeAgent):
+            def hard_interrupt(self, message=None):
+                raise RuntimeError("boom")
+
+        bad = Boom("TestModel-7B", session_id="sid-x")
+        good = FR.FakeAgent("TestModel-7B", session_id="sid-y")
+        runner._agents["telegram:X:main"] = bad
+        runner._agents["telegram:Y:main"] = good
+        gm = self._gm_with_models()
+        with self._fake_gateway(runner):
+            stopped = gm._stop_all_local_turns(set(), set())
+        # the failed one is NOT recorded (nothing was paused); the good one
+        # still is, and the failure must not abort the loop
+        self.assertEqual(stopped, ["telegram:Y:main"])
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:Y:main"])
+
+    def test_stop_all_with_refactored_runner(self):
+        FR = TestInFlightStop
+        runner = FR.RefactoredRunner()
+        agent_b = FR.FakeAgent("TestModel-7B", session_id="sid-b")
+        runner._agents["telegram:B:main"] = agent_b
+        gm = self._gm_with_models()
+        with self._fake_gateway(runner):
+            stopped = gm._stop_all_local_turns(set(), set())
+        self.assertEqual(stopped, ["telegram:B:main"])
+        self.assertEqual(len(agent_b.interrupts), 1)
+        self.assertEqual([e["key"] for e in gm.paused_sessions],
+                         ["telegram:B:main"])
+
+    def test_on_stops_all_other_chats_and_off_resumes_them(self):
+        """Full cycle: on (from chat A) pauses A + B + C (local), leaves D
+        (cloud); off auto-resumes A, B and C."""
+        FR = TestInFlightStop
+        runner = FR.FakeRunner()
+        agent_a = FR.FakeAgent("TestModel-7B", session_id="sid-a")
+        agent_b = FR.FakeAgent("TestModel-7B", session_id="sid-b")
+        agent_c = FR.FakeAgent("TestModel-7B", session_id="sid-c")
+        agent_d = FR.FakeAgent("cloud-model", session_id="sid-d")
+        for key, ag in (("telegram:A:main", agent_a),
+                        ("telegram:B:main", agent_b),
+                        ("telegram:C:main", agent_c),
+                        ("telegram:D:main", agent_d)):
+            # a stopped turn leaves the session map
+            ag._on_stop = lambda k=key: runner._agents.pop(k, None)
+            runner._agents[key] = ag
+        gm = core.GamingMode(state=FakeState(),
+                             server_info_path=self.json_path,
+                             spawn=(lambda fn, name: fn()),
+                             ctx=TestAutoResume.FakeCtx(ok=True))
+        with self._fake_gateway(runner):
+            res = gm.op_on(kwargs={"session_key": "telegram:A:main",
+                                   "session_id": "sid-a"})
+        self.assertTrue(res["success"])
+        self.assertTrue(gm.active)
+        self.assertEqual(len(agent_a.interrupts), 1)  # the caller
+        self.assertEqual(len(agent_b.interrupts), 1)  # other local chats
+        self.assertEqual(len(agent_c.interrupts), 1)
+        self.assertEqual(agent_d.interrupts, [])  # cloud untouched
+        self.assertIn("paused", res["message"].lower())
+        self.assertIn("telegram:B:main", res["message"])
+        self.assertIn("telegram:C:main", res["message"])
+        self.assertNotIn("telegram:D:main", res["message"])
+        # all three recorded for auto-resume
+        self.assertEqual(sorted(e["key"] for e in gm.paused_sessions),
+                         ["telegram:A:main", "telegram:B:main",
+                          "telegram:C:main"])
+        self.assertTrue(self.wait_for(lambda: gm.unloaded),
+                        "model was never unloaded after the turn stops")
+        # off auto-resumes every paused chat (ctx was given at construction)
+        res2 = gm.op_off()
+        self.assertTrue(res2["success"])
+        ctx = gm._ctx
+        resumed = sorted(kw["session_key"] for _c, kw in ctx.calls)
+        self.assertEqual(resumed, ["telegram:A:main", "telegram:B:main",
+                                   "telegram:C:main"])
+
+
+class FakeStrata(BaseHTTPRequestHandler):
+    """Stand-in for a Strata engine: /health, /status, /v1/models, /unload.
+
+    Mirrors the real engine's contract: /health needs no auth, /status and
+    /v1/models need the Bearer key, /unload needs the key plus a JSON body
+    (CSRF guard) and answers 409 while busy."""
+
+    loaded = True
+    busy = False
+    queued = 0
+    unload_calls = 0
+    key = "test-key"
+
+    def log_message(self, *args):  # silence
+        pass
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        return self.headers.get("Authorization") == "Bearer " + FakeStrata.key
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/health":
+            self._send(200, {"status": "ok", "loaded": FakeStrata.loaded,
+                             "service": "strata"})
+        elif p == "/status":
+            if not self._authed():
+                self._send(401, {"error": "authentication_error"})
+                return
+            self._send(200, {"busy": FakeStrata.busy, "queued": FakeStrata.queued,
+                             "phase": "generating" if FakeStrata.busy else "idle"})
+        elif p == "/v1/models":
+            if not self._authed():
+                self._send(401, {"error": "authentication_error"})
+                return
+            st = "loaded" if FakeStrata.loaded else "unloaded"
+            self._send(200, {"data": [{"id": "StrataModel-30B",
+                                       "status": {"value": st}}]})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(length)
+        if self.path.split("?")[0] != "/unload":
+            self._send(400, {"error": "bad request"})
+        elif not self._authed():
+            self._send(401, {"error": "authentication_error"})
+        elif not self.headers.get("Content-Type", "").startswith("application/json"):
+            self._send(415, {"error": "send application/json"})
+        elif FakeStrata.busy:
+            self._send(409, {"status": "busy"})
+        else:
+            FakeStrata.loaded = False
+            FakeStrata.unload_calls += 1
+            self._send(200, {"status": "unloaded"})
+
+
+def _write_instance(tmp: Path, port: int, key: str = "test-key",
+                    model: str = "StrataModel-30B", name: str = "instance.json",
+                    mtime: float | None = None) -> Path:
+    """One Strata engine instance file under ``tmp/strata-instances``."""
+    d = tmp / "strata-instances"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(json.dumps({"host": "127.0.0.1", "port": port,
+                             "api_key": key, "model_name": model}))
+    if mtime is not None:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+class TestStrataRuntime(unittest.TestCase):
+    """The plugin against a stub Strata engine (real HTTP, in-process)."""
+
+    def setUp(self):
+        FakeStrata.loaded = True
+        FakeStrata.busy = False
+        FakeStrata.queued = 0
+        FakeStrata.unload_calls = 0
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.strata_dir = self.tmp / "strata-instances"
+        self.strata_dir.mkdir()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeStrata)
+        self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._t.start()
+        self.port = self._httpd.server_address[1]
+        self._env = unittest.mock.patch.dict(
+            os.environ, {"HERMES_GAMING_STRATA_DIR": str(self.strata_dir)})
+        self._env.start()
+        # no llama.cpp router configured except a dead endpoint file, which
+        # proves the router path is only reached when Strata is absent
+        self.router_json = _write_server_json(self.tmp, "http://127.0.0.1:1/v1")
+
+    def tearDown(self):
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def wait_for(self, pred, timeout=15.0, step=0.1):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred():
+                return True
+            time.sleep(step)
+        return False
+
+    def _kill_engine(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._httpd = None
+
+    def _gm(self):
+        return core.GamingMode(state=FakeState(), server_info_path=self.router_json)
+
+    def test_detection(self):
+        _write_instance(self.tmp, self.port)
+        info = server.server_info(self.router_json)
+        self.assertEqual(info["runtime"], "strata")
+        self.assertEqual(info["base"], f"http://127.0.0.1:{self.port}")
+        self.assertEqual(info["key"], "test-key")
+        self.assertEqual(info["model"], "StrataModel-30B")
+
+    def test_newest_instance_wins_and_stale_key_rejected(self):
+        # newest file carries a stale key (older instance of the same engine)
+        _write_instance(self.tmp, self.port, "stale-key",
+                        name="newest.json", mtime=time.time() + 100)
+        _write_instance(self.tmp, self.port, "test-key",
+                        name="older.json", mtime=time.time() - 100)
+        info = server.server_info(self.router_json)
+        self.assertEqual(info["runtime"], "strata")
+        self.assertEqual(info["key"], "test-key")
+
+    def test_strata_down_falls_back_to_router(self):
+        _write_instance(self.tmp, self.port)
+        self._kill_engine()  # instance file exists, engine is gone
+        info = server.server_info(self.router_json)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["runtime"], "llamacpp")
+
+    def test_on_unloads_and_blocks(self):
+        _write_instance(self.tmp, self.port)
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(self.wait_for(lambda: FakeStrata.unload_calls == 1))
+        self.assertFalse(FakeStrata.loaded)
+        # hook blocks the local model...
+        blocked = gm.hook_pre_llm_call(model="StrataModel-30B")
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked["action"], "block")
+        # ...but lets other (e.g. cloud) models through
+        self.assertIsNone(gm.hook_pre_llm_call(model="some-cloud-model"))
+        # off resumes
+        res2 = gm.op_off()
+        self.assertTrue(res2["success"])
+        self.assertFalse(gm.active)
+        self.assertIsNone(gm.hook_pre_llm_call(model="StrataModel-30B"))
+
+    def test_busy_drains_then_unloads(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.busy = True
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        threading.Timer(0.6, lambda: setattr(FakeStrata, "busy", False)).start()
+        self.assertTrue(self.wait_for(lambda: FakeStrata.unload_calls == 1))
+        self.assertFalse(FakeStrata.loaded)
+
+    def test_unload_busy_raises(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.busy = True
+        info = server.server_info(self.router_json)
+        with self.assertRaises(server.RouterError):
+            server.unload(info, "StrataModel-30B", timeout=2.0)
+
+    def test_is_busy_and_alive(self):
+        _write_instance(self.tmp, self.port)
+        info = server.server_info(self.router_json)
+        self.assertFalse(server.is_busy(info))
+        FakeStrata.busy = True
+        self.assertTrue(server.is_busy(info))
+        FakeStrata.busy = False
+        FakeStrata.queued = 2
+        self.assertTrue(server.is_busy(info))
+        FakeStrata.queued = 0
+        self.assertFalse(server.is_busy(info))
+        self._kill_engine()
+        self.assertFalse(server.is_busy(info))  # probe fails open
+        self.assertFalse(server.server_alive(info))
+
+    def test_status_lists_unloaded_model(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.loaded = False
+        gm = self._gm()
+        st = gm._status()
+        self.assertTrue(st["server"]["present"])
+        self.assertTrue(st["server"]["pid_alive"])
+        self.assertEqual(st["models"], {"StrataModel-30B": "unloaded"})
+
+    def test_no_runtime(self):
+        # empty Strata dir + no router endpoint file -> nothing to pause
+        gm = core.GamingMode(state=FakeState(),
+                             server_info_path=self.tmp / "missing" / "server.json")
+        res = gm.op_on()
+        self.assertFalse(res["success"])
+        self.assertIn("No local model runtime", res["error"])
 
 
 if __name__ == "__main__":
