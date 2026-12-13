@@ -38,3 +38,13 @@ The intended set is the 17 languages Hermes bundles (see
 All 16 non-English languages of the target set ship with a full catalog. If
 Hermes adds new base languages, add one file per language with the same
 pattern.
+
+## Review status
+
+All 16 non-English catalogs pass the mechanical checks (key coverage +
+per-key placeholder match) and were reviewed string by string in 2026-12
+(19 corrections across ar/ga/hu/ja/zh-hant). The 8 keys added in v0.3.1 are
+exercised in every catalog with zero runtime fallbacks; their string-by-
+string linguistic review is still pending — see the
+[Verification status](../README.md#verification-status) section of the main
+README.

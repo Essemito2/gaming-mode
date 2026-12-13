@@ -186,6 +186,69 @@ it** (installed plugins ship opt-in).
   unreachable the chip and page degrade gracefully — the chat side is
   unaffected.
 
+## Verification status
+
+What the 112 unit tests cover, what has been checked live, and what is not
+verified yet. Last full test run: 2026-12-13 (112 tests,
+`python3 -m unittest discover -s tests`).
+
+### Verified live
+
+- **Counters (v0.1.8):** every RAM probe and both amdgpu `/sys/class/drm`
+  layouts are unit-tested; the AMD GPU + system RAM combination was verified
+  live on an RX 9070 (Linux 7.x).
+- **Dashboard badge (v0.2.0):** payload unit-tested; route and hover tooltip
+  verified live against the running dashboard (Linux, AMD GPU path).
+- **Auto-resume (v0.3.1):** unit-tested (paused-session state, legacy
+  single-key migration, resume/skip/denied paths); live-verified on
+  2026-12-12 (Hermes 1.0.0): on mid-turn in one chat, off from another,
+  paused work resumed; auto-off fired and resumed the paused session.
+- **In-flight turn stop (v0.3.0, fixed v0.3.2):** unit-tested against the
+  refactored 1.0.0 runner shape (the `_running_agents` attribute is a
+  dict-like non-dict view; the stop resolves through
+  `_running_agent_items()`); live-verified on 2026-12-12 (Hermes 1.0.0):
+  on mid-turn stops the turn, clean unload, off auto-resumes.
+- **Strata read paths (v0.5.0):** live-verified on 2026-12-13 (Strata 0.2.30,
+  engine 0.1.79 HIP, RX 9070): detection, model listing, busy probe, health.
+
+### Not verified yet
+
+- **Desktop app surface (v0.6.0):** the state broadcast is unit-tested (on/off
+  sources, quiet internal flips, broadcast failure non-fatal), but the chip,
+  the settings page and the toasts still need a live re-verification on the
+  desktop app after the 2026-12-13 rendering fix — a desktop-app restart or
+  rescan is required.
+- **Typing indicator on injected turns:** the auto-resume and catch-up turns
+  are plugin-injected, and injected turns currently run without the
+  platform's "typing…" indicator. That is a Hermes core bug, not a plugin
+  one; the one-line core fix is open upstream
+  ([NousResearch/hermes-agent#169168](https://github.com/NousResearch/hermes-agent/pull/169168)).
+  Until it is merged and deployed, resumed turns will not show a typing
+  indicator in chat.
+- **Stop-all-local E2E (v0.4.0):** unit-tested (local/cloud/pending/None
+  filtering, detached-key exclusion by session id, interrupt-failure
+  non-fatal, refactored runner shape, full on→off auto-resume cycle); the
+  live E2E — on with several chats running on the local model, off, all of
+  them resumed — is still to be verified.
+- **Strata full cycle (v0.5.0):** the complete on→unload→off cycle against
+  the live engine is still to be verified (the session's own model cannot be
+  unloaded while the agent itself runs on it). The detection,
+  newest-instance-wins and stale-key rejection, busy drain, veto cycle and
+  router-fallback paths are covered by unit tests against a stub Strata
+  engine (real HTTP, in-process).
+- **GPU/RAM counters on other platforms:** the `nvidia-smi` path, the macOS
+  path and the Windows path are not verified live.
+- **Boot catch-up after a full power-off:** the start-up injection path was
+  observed live on 2026-12-13 (plugin injections admitted at gateway start),
+  but the full scenario — the auto-off deadline elapsed while the PC was
+  off, the mode flipped and the model unloaded at the first start — is not
+  verified end-to-end.
+- **i18n review (v0.3.1 keys):** the 8 keys added in v0.3.1 are exercised in
+  every catalog with zero runtime fallbacks and are mechanically checked
+  (key coverage + per-key placeholder match); their string-by-string
+  linguistic review is still pending. The 16 catalogs from 2026-12 were
+  reviewed (19 corrections across ar/ga/hu/ja/zh-hant).
+
 ## Disclosures
 
 - **Local reads only.** The plugin reads the local runtime's own endpoint
@@ -228,39 +291,9 @@ it** (installed plugins ship opt-in).
   via `free`/`/proc/meminfo` (Linux), `memory_pressure`/`vm_stat` (macOS), or
   PowerShell (Windows). On integrated GPUs — and on AMD on Windows, where no
   VRAM counter exists — system RAM is shown instead.
-- Counter verification status (v0.1.8): every RAM probe and both amdgpu
-  `/sys/class/drm` layouts are unit-tested; the AMD GPU + system RAM
-  combination was verified live on an RX 9070 (Linux 7.x). Not yet verified
-  live: the `nvidia-smi` path, the macOS path, and the Windows path.
-  Dashboard badge (v0.2.0): payload unit-tested; route + hover tooltip
-  verified live on Linux (AMD `/sys/class/drm` counters).
-  Auto-resume (v0.3.1): unit-tested (paused-session state, legacy single-key
-  migration, resume/skip/denied paths); live-verified on 2026-12-12 (Hermes
-  1.0.0): on mid-turn in one chat, off from another, paused work resumed;
-  auto-off fired and resumed the paused session.
-  In-flight turn stop (v0.3.0, fixed v0.3.2): unit-tested against the
-  refactored 1.0.0 runner shape (the `_running_agents` attribute is a
-  dict-like non-dict view; the stop resolves through
-  `_running_agent_items()`); live-verified on 2026-12-12 (Hermes 1.0.0):
-  on mid-turn stops the turn, clean unload, off auto-resumes.
-  Stop-all-local (v0.4.0): unit-tested (local/cloud/pending/None filtering,
-  detached-key exclusion by session id, interrupt-failure non-fatality,
-  refactored runner shape, full on→off auto-resume cycle); the live E2E (on
-  with several chats running on the local model, off, all of them resumed) is
-  still to be verified.
-  Strata runtime (v0.5.0): unit-tested against a stub Strata engine (real
-  HTTP, in-process) — detection, newest-instance-wins + stale-key rejection,
-  busy drain before unload, on→off veto cycle, status, fallback to the
-  llama.cpp router when the engine is down; live-verified read paths on
-  2026-12-13 (Strata 0.2.30, engine 0.1.79 HIP, RX 9070): detection, model
-  listing, busy probe, health. The full on→unload→off cycle against the live
-  engine is still to be verified (the session's own model cannot be unloaded
-  while the agent itself runs on it).
-  Desktop app surface (v0.6.0): the state broadcast is unit-tested (on/off
-  sources, quiet internal flips, broadcast failure non-fatality — 112
-  tests); the chip, settings page and toasts need a live re-verification on
-  the desktop app after the 2026-12-13 rendering fix (desktop-app rescan
-  required).
+- Verification status: see [Verification status](#verification-status) —
+  what the unit tests cover, what has been verified live, and what is not
+  verified yet.
 
 ## Install
 
