@@ -23,7 +23,6 @@
   "recovered": "A gateway (újra)indulásakor a gaming mód BE volt; a VRAM felszabadítása érdekében a modell kibocsátása folyamatban van.",
   "paused_work_line": "Szüneteltetett munka: {chat} — automatikusan folytatódik, ha kiküldöd a `/gaming off` parancsot (vagy küldj egy üzenetet ebbe a czátba, hogy korábban vedd fel).",
   "paused_work_count": "Szüneteltetett munka {n} czátban: {chats} — automatikusan folytatódik, ha kiküldöd a `/gaming off` parancsot.",
-  "resume_prompt": "A gaming mód épp most kikapcsolódott. Folytasd a szüneteltetett munkát: vedd fel, ahol megszakították.",
   "off_resumed": "A szüneteltetett munka most automatikusan folytatódik {n} czátban: {chats}.",
   "off_resumed_manual": "Már kézzel folytatva (futott már egy kör) — nem kell tennie semmit: {chats}.",
   "off_resume_denied": "Az automatikus folytatás nem volt lehetséges: {chats} — küldj üzenetet ezekben a czátokban a munka folytatásához. Az automatikus folytatás engedélyezéséhez állítsd be: plugins.entries.gaming-mode.allow_gateway_injection: true."

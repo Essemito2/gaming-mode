@@ -23,7 +23,6 @@
   "recovered": "La modalità gaming era ON al (ri)avvio del gateway; il modello viene rimosso dalla memoria per liberare VRAM.",
   "paused_work_line": "Lavoro in pausa in {chat} — riprende automaticamente quando invii `/gaming off` (o invia un messaggio in quella chat per riprenderlo prima).",
   "paused_work_count": "Lavoro in pausa in {n} chat: {chats} — riprende automaticamente quando invii `/gaming off`.",
-  "resume_prompt": "La modalità gaming è appena stata spenta. Riprendi il lavoro che era in pausa: continua da dove eri stato interrotto.",
   "off_resumed": "Il lavoro in pausa riparte ora automaticamente in {n} chat: {chats}.",
   "off_resumed_manual": "Già ripreso a mano (il turno era già in corso) — nessun intervento: {chats}.",
   "off_resume_denied": "L'auto-ripresa non è stata possibile per: {chats} — invia un messaggio in quelle chat per riprendere il lavoro. Per abilitare l'auto-ripresa imposta plugins.entries.gaming-mode.allow_gateway_injection: true."

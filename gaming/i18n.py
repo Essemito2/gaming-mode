@@ -92,8 +92,8 @@ _M = {
     # v0.3.1 auto-resume: the user message injected into each paused session
     # when gaming mode turns off (read by the model, any language works)
     "resume_prompt": (
-        "Gaming mode just turned off. Resume the work that was paused: "
-        "continue from where you were interrupted."
+        "Gaming mode is off. Resume the paused task from the last unfinished "
+        "step — do not redo work you already completed."
     ),
     "off_resumed": (
         "Paused work now resumes automatically in {n} chat(s): {chats}."

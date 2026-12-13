@@ -23,7 +23,6 @@
   "recovered": "게이트웨이(재)시작 시 게이밍 모드가 ON이어서 VRAM을 해제하기 위해 모델을 언로드하고 있습니다.",
   "paused_work_line": "{chat}에 일시 중지된 작업이 있습니다 — `/gaming off`를 보내면 자동으로 재개됩니다(이보다 빨리 재개하려면 해당 채팅에 메시지를 보내세요).",
   "paused_work_count": "일시 중지된 작업: {n}개 채팅({chats}) — `/gaming off`를 보내면 자동으로 재개됩니다.",
-  "resume_prompt": "게임 모드가 꺼졌습니다. 일시 중지되었던 작업을 다시 시작하세요: 중단된 곳에서 계속해 주세요.",
   "off_resumed": "일시 중지된 작업이 이제 {n}개 채팅에서 자동으로 재개됩니다: {chats}.",
   "off_resumed_manual": "이미 수동으로 재개됨(턴이 진행 중이었음) — 조치 불필요: {chats}.",
   "off_resume_denied": "다음 채팅에서는 자동 재개가 불가능했습니다: {chats} — 작업을 다시 시작하려면 해당 채팅에 메시지를 보내세요. 자동 재개를 사용하려면 plugins.entries.gaming-mode.allow_gateway_injection: true을 설정하세요."

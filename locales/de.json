@@ -23,7 +23,6 @@
   "recovered": "Der Gaming-Modus war AN, als das Gateway (neu)gestartet wurde; das Modell wird entladen, um VRAM freizugeben.",
   "paused_work_line": "Pausierte Arbeit in {chat} — sie wird automatisch fortgesetzt, wenn du `/gaming off` sendest (oder sende in diesem Chat eine Nachricht, um sie früher fortzusetzen).",
   "paused_work_count": "Pausierte Arbeit in {n} Chats: {chats} — sie wird automatisch fortgesetzt, wenn du `/gaming off` sendest.",
-  "resume_prompt": "Der Gaming-Modus wurde soeben ausgeschaltet. Setze die angehaltene Arbeit fort: Fahre dort fort, wo du unterbrochen wurdest.",
   "off_resumed": "Angehaltene Arbeit wird jetzt automatisch in {n} Chat(s) fortgesetzt: {chats}.",
   "off_resumed_manual": "Bereits manuell fortgesetzt (ein Turn lief bereits) — keine Aktion nötig: {chats}.",
   "off_resume_denied": "Die automatische Fortsetzung war nicht möglich für: {chats} — sende in diesen Chats eine Nachricht, um die Arbeit fortzusetzen. Um die automatische Fortsetzung zu aktivieren, setze plugins.entries.gaming-mode.allow_gateway_injection: true."

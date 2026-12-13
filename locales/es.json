@@ -23,7 +23,6 @@
   "recovered": "El modo gaming estaba ON cuando el gateway se (re)inició; el modelo se está descargando para liberar VRAM.",
   "paused_work_line": "Trabajo en pausa en {chat} — se reanudará automáticamente cuando envíes `/gaming off` (o envía un mensaje en ese chat para reanudarlo antes).",
   "paused_work_count": "Trabajo en pausa en {n} chats: {chats} — se reanudará automáticamente cuando envíes `/gaming off`.",
-  "resume_prompt": "El modo gaming acaba de desactivarse. Reanuda el trabajo que estaba en pausa: continúa desde donde fuiste interrumpido.",
   "off_resumed": "El trabajo en pausa se reanuda ahora automáticamente en {n} chat(s): {chats}.",
   "off_resumed_manual": "Ya reanudado a mano (había un turno en curso) — no hace falta hacer nada: {chats}.",
   "off_resume_denied": "La reanudación automática no fue posible para: {chats} — envía un mensaje en esos chats para reanudar el trabajo. Para habilitar la reanudación automática, configura plugins.entries.gaming-mode.allow_gateway_injection: true."

@@ -23,7 +23,6 @@
   "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel.",
   "paused_work_line": "Werk in stalling in {chat} — dit sal outomaties hervat wanneer jy `/gaming off` stuur (of stuur 'n boodskap in daardie chat om dit vroeër te hervat).",
   "paused_work_count": "Werk in stalling in {n} chats: {chats} — dit sal outomaties hervat wanneer jy `/gaming off` stuur.",
-  "resume_prompt": "Gaming-modus is net afgeskakel. Herhaal die werk wat opgeskort was: gaan voort waar jy onderbreek is.",
   "off_resumed": "Die werk wat opgeskort was, herhaal nou outomaties in {n} chat(s): {chats}.",
   "off_resumed_manual": "Reeds handmatig herhaal (die draai het reeds geloop) — geen aksie benodig: {chats}.",
   "off_resume_denied": "Outomatiese hervatting was nie moontlik nie vir: {chats} — stuur 'n boodskap in daardie chats om die werk voort te sit. Om outomatiese hervatting te aktiveer, stel plugins.entries.gaming-mode.allow_gateway_injection: true."

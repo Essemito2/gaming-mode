@@ -23,7 +23,6 @@
   "recovered": "閘道（重新）啟動時遊戲模式處於開啟狀態；正在卸載模型以釋放 VRAM。",
   "paused_work_line": "{chat} 中有暫停的工作 — 當你發送 `/gaming off` 時會自動恢復（如想更早恢復，請向該聊天傳送訊息）。",
   "paused_work_count": "{n} 個聊天中有暫停的工作：{chats} — 當你發送 `/gaming off` 時會自動恢復。",
-  "resume_prompt": "遊戲模式剛剛關閉。請恢復之前暫停的工作：從中斷處繼續。",
   "off_resumed": "暫停的工作現在自動恢復於 {n} 個聊天：{chats}。",
   "off_resumed_manual": "已手動恢復（回合已在進行中）—— 無需操作：{chats}。",
   "off_resume_denied": "以下聊天無法自動恢復：{chats} — 請向這些聊天傳送訊息以恢復工作。要啟用自動恢復，請設定 plugins.entries.gaming-mode.allow_gateway_injection: true。"

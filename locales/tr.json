@@ -23,7 +23,6 @@
   "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor.",
   "paused_work_line": "{chat} içinde duraklatılan iş — `/gaming off` gönderdiğinde otomatik olarak devam edecek (daha önce devam etmek istersen o sohbete bir mesaj gönder).",
   "paused_work_count": "{n} sohbette duraklatılan iş: {chats} — `/gaming off` gönderdiğinde otomatik olarak devam edecek.",
-  "resume_prompt": "Oyun modu az önce kapatıldı. Duraklatılan işe devam edin: kesildiğiniz yerden sürdürün.",
   "off_resumed": "Duraklatılan iş artık {n} sohbette otomatik olarak yeniden başlıyor: {chats}.",
   "off_resumed_manual": "Zaten elle devam edildi (bir tur zaten çalışıyordu) — işlem gerekmiyor: {chats}.",
   "off_resume_denied": "Aşağıdaki sohbetlerde otomatik devam mümkün olmadı: {chats} — işi sürdürmek için o sohbetlere bir mesaj gönderin. Otomatik devamı etkinleştirmek için plugins.entries.gaming-mode.allow_gateway_injection: true olarak ayarlayın."

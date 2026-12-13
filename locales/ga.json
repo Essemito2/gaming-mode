@@ -23,7 +23,6 @@
   "recovered": "Ba AR é an mód chluiche nuair a d'aththosaigh an gateway; á díchur an t-samhail chun VRAM a scaoileadh.",
   "paused_work_line": "Obair i bhfolach i {chat} — athbheidh sí go huathoibríoch nuair a sheolann tú `/gaming off` (nó seol teachtaireacht sa chat sin chun í a athbheith níos luaithe).",
   "paused_work_count": "Obair i bhfolach i {n} chat: {chats} — athbheidh sí go huathoibríoch nuair a sheolann tú `/gaming off`.",
-  "resume_prompt": "Tá an mód cearrachaithe as anois. Athbhainigh an obair a bhí i bhfolach: lean ar aghaidh ón áit a raibh sos curtha ort.",
   "off_resumed": "Athbheidh an obair a bhí i bhfolach go huathoibríoch anois i {n} chat: {chats}.",
   "off_resumed_manual": "Athbheaithe láimhe cheana (bhí casadh ar siúl cheana) — ní gá aon ghníomh: {chats}.",
   "off_resume_denied": "Níorbh fhéidir athbheith uathoibríoch don: {chats} — seol teachtaireacht sna chats sin chun an obair a leanúint. Chun athbheith uathoibríoch a chumasú, socraigh plugins.entries.gaming-mode.allow_gateway_injection: true."
