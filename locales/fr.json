@@ -2,7 +2,7 @@
   "block": "⚡ **Mode gaming actif** — le modèle local n'est pas chargé, ce tour n'a donc pas été traité. Le travail en cours a été mis en pause et la VRAM est libérée. Quand tu as fini de jouer, envoie `/gaming off` pour reprendre : les sessions ouvertes reprennent là où elles en étaient et le modèle se recharge à la première requête.",
   "on_ok": "Mode gaming ON — les nouveaux tours du modèle sont bloqués. {models} sera déchargé dès que le travail en cours sera terminé ; vérifie `/gaming status` pour confirmation.",
   "on_ok_already_unloaded": "Mode gaming ON — les nouveaux tours du modèle sont bloqués. Le modèle était déjà déchargé ({models}) ; pas de VRAM à libérer.",
-  "on_no_runtime": "Aucun runtime de modèle local trouvé (pas de serveur llama.cpp) — rien à mettre en pause. Active d'abord un runtime local.",
+  "on_no_runtime": "Aucun runtime de modèle local trouvé (pas de moteur Strata ni de serveur llama.cpp) — rien à mettre en pause. Active d'abord un runtime local.",
   "on_server_error": "Le serveur du modèle local est injoignable ({error}). Le mode gaming n'a pas été activé.",
   "on_already": "Le mode gaming est déjà ON (depuis {since}).",
   "no_models": "le routeur n'a aucun modèle en place — rien à mettre en pause",

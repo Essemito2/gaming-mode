@@ -1,7 +1,8 @@
 # gaming-mode (Hermes plugin)
 
-Pause local [llama.cpp](https://github.com/ggml-org/llama.cpp) inference to free VRAM
-for gaming — from anywhere you can talk to Hermes (CLI, Telegram, Web UI, TUI).
+Pause local inference — [Strata](https://github.com/Niko1221/Strata) or
+[llama.cpp](https://github.com/ggml-org/llama.cpp) — to free VRAM
+for gaming, from anywhere you can talk to Hermes (CLI, Telegram, Web UI, TUI).
 
 `/gaming on` blocks new model turns and frees the VRAM, and on Hermes 1.0.0 it
 also **stops every running local-model turn — in all chats** — the same hard
@@ -73,18 +74,19 @@ stopped at the next model call with a clear message:
 > gaming, send `/gaming off` to resume.
 
 Nothing is lost: conversation state lives on disk, and after `/gaming off` every
-open session picks up on its next message. The model is reloaded automatically by
-the runtime supervisor on the first request (same lazy path as the tray's auto-off).
+open session picks up on its next message. The model is reloaded automatically
+on the first request (Strata's lazy reload, or the router supervisor's lazy
+path — same lazy path as the tray's auto-off).
 
 ## How it works
 
-- A `pre_llm_call` hook vetoes calls that target a model staged on the local
-  llama.cpp router while gaming mode is ON. Calls for other models (e.g. a cloud
-  provider) pass through untouched.
+- A `pre_llm_call` hook vetoes calls that target the local runtime (Strata
+  engine or llama.cpp router) while gaming mode is ON. Calls for other models
+  (e.g. a cloud provider) pass through untouched.
 - **In-flight turn stop (Hermes 1.0.0).** `/gaming on` (and the `gaming` tool)
   find the caller's running agent in the in-process gateway's session map
   (by session key, and by session id as a fallback — the key format is an
-  internal detail) and, when its model is one of the local router's models,
+  internal detail) and, when its model is one of the local runtime's models,
   request the same hard interrupt the Stop button uses. Since v0.4.0 the same
   stop is then repeated for **every other running local-model turn in all
   chats** (cloud turns are never touched); each stopped session is recorded
@@ -102,9 +104,12 @@ the runtime supervisor on the first request (same lazy path as the tray's auto-o
   `plugins.entries.gaming-mode.allow_gateway_injection: true`. A session that
   already has a turn running is skipped; a rejected injection only degrades to
   the manual-resume listing. Never fatal.
-- Unloading uses the router's own HTTP API (`POST /models/unload`) — the same
-  mechanism Hermes' local-runtime supervisor uses — with a busy probe
-  (`/slots` + `/metrics`, `autoload=false` so reads never re-load the model).
+- Unloading uses each runtime's own HTTP API — Strata's `POST /unload` (with a
+  60 s grace: the engine waits out a running request instead of refusing, then
+  reloads on the next message) or the router's `POST /models/unload` (the same
+  mechanism Hermes' local-runtime supervisor uses) — each with a busy probe
+  (`/status` for Strata; `/slots` + `/metrics` with `autoload=false` for the
+  router, so reads never re-load the model).
 - The daily auto-off runs on an in-process timer (no systemd/cron needed). The
   schedule is stored in plugin state as minutes-of-day (`HH:MM`), so a bare hour
   like `5` and `5:30` both work. The deadline (first occurrence after the mode
@@ -156,10 +161,13 @@ left until the next deadline.
 
 ## Disclosures
 
-- **Local reads only.** The plugin reads Hermes' managed llama.cpp endpoint
-  file (`runtimes/llamacpp/server.json`) — including its local API key, which
-  is used only to authenticate with that same loopback router — and calls only
-  that router (`/models`, `/slots`, `/metrics`, `POST /models/unload`).
+- **Local reads only.** The plugin reads the local runtime's own endpoint
+  files — Strata's engine instances (`~/.strata/data/native-instances/*.json`)
+  or Hermes' managed llama.cpp endpoint file (`runtimes/llamacpp/server.json`)
+  — including their local API keys, which are used only to authenticate with
+  that same loopback runtime, and calls only that runtime (Strata: `/health`,
+  `/status`, `/v1/models`, `POST /unload`; router: `/models`, `/slots`,
+  `/metrics`, `POST /models/unload`).
   `status` also probes local GPU/RAM counters best-effort: `nvidia-smi`
   (NVIDIA, Linux/Windows), `rocm-smi` or `/sys/class/drm` (AMD, Linux),
   `free` or `/proc/meminfo` (Linux RAM), `memory_pressure`/`vm_stat`/`sysctl`
@@ -181,11 +189,13 @@ left until the next deadline.
 
 ## Requirements
 
-- Hermes Agent ≥ 0.23 with the `llamacpp` local runtime (a `server.json` must
-  exist under your profile's `runtimes/llamacpp/`). The in-flight turn stop
+- Hermes Agent ≥ 0.23 with a local model runtime: a running **Strata** engine
+  (instance files under `~/.strata/data/native-instances/`) or the `llamacpp`
+  local runtime (a `server.json` under your profile's `runtimes/llamacpp/`).
+  Strata is detected first; the router is the fallback. The in-flight turn stop
   needs Hermes 1.0.0 (in-process agent-interrupt API); on older versions the
   plugin falls back to pausing at the turn boundary (see above).
-- Multi-GPU and Windows are supported via the same router API; memory
+- Multi-GPU and Windows are supported via the same runtime APIs; memory
   counters in `status` probe best-effort: GPU via `nvidia-smi`
   (Linux/Windows) or `rocm-smi` / `/sys/class/drm` (AMD, Linux), system RAM
   via `free`/`/proc/meminfo` (Linux), `memory_pressure`/`vm_stat` (macOS), or
@@ -211,6 +221,14 @@ left until the next deadline.
   refactored runner shape, full on→off auto-resume cycle); the live E2E (on
   with several chats running on the local model, off, all of them resumed) is
   still to be verified.
+  Strata runtime (v0.5.0): unit-tested against a stub Strata engine (real
+  HTTP, in-process) — detection, newest-instance-wins + stale-key rejection,
+  busy drain before unload, on→off veto cycle, status, fallback to the
+  llama.cpp router when the engine is down; live-verified read paths on
+  2026-12-13 (Strata 0.2.30, engine 0.1.79 HIP, RX 9070): detection, model
+  listing, busy probe, health. The full on→unload→off cycle against the live
+  engine is still to be verified (the session's own model cannot be unloaded
+  while the agent itself runs on it).
 
 ## Install
 
@@ -231,8 +249,8 @@ hermes plugins install .            # local install for testing
 ```
 
 The core (`gaming/core.py`) has zero Hermes imports: it is tested with a stub
-router and a dict-backed state. `gaming/dashboard_status.py` (the badge
-payload) is equally hermes-free and covered by
+runtime (router or Strata) and a dict-backed state. `gaming/dashboard_status.py`
+(the badge payload) is equally hermes-free and covered by
 `tests/test_dashboard_status.py`.
 
 ## Language (i18n)

@@ -1,10 +1,10 @@
 """Core controller for gaming-mode.
 
 Deliberately free of Hermes imports: it talks to a small ``state`` interface
-(anything with ``get(key, default)`` / ``set(key, value)``) and to the router
-via :mod:`gaming.server`, so the whole behaviour is unit-testable with a fake
-state and a stub HTTP server. ``register()`` in the plugin package wires in
-Hermes' real objects.
+(anything with ``get(key, default)`` / ``set(key, value)``) and to the runtime
+(Strata engine or llama.cpp router) via :mod:`gaming.server`, so the whole
+behaviour is unit-testable with a fake state and a stub HTTP server.
+``register()`` in the plugin package wires in Hermes' real objects.
 
 Semantics
 ---------
@@ -115,8 +115,10 @@ class GamingMode:
                       (Hermes' ``ctx.state`` satisfies this; tests use a dict wrapper).
         :param spawn: optional ``fn(thread_target, name)`` for background work;
                       defaults to a daemon thread.
-        :param server_info_path: override path of the runtime's ``server.json``
-                      (tests point this at a fixture).
+        :param server_info_path: override path of the llama.cpp router's
+                      ``server.json`` (tests point this at a fixture). Strata
+                      engines are detected from ``~/.strata/data/native-instances``
+                      (``HERMES_GAMING_STRATA_DIR`` overrides — tests use it).
         :param ctx: the plugin context from ``register()``; lets ``off`` and
                       the background auto-off path inject the continue message
                       into the paused chats (v0.3.1+). ``None`` in
@@ -251,7 +253,7 @@ class GamingMode:
             return int(tok), 0
         return None
 
-    # ---------------- router ----------------
+    # ---------------- runtime ----------------
     def _info(self):
         return server.server_info(self._info_path)
 
@@ -472,7 +474,7 @@ class GamingMode:
         if not info:
             st["server"] = {"present": False}
         else:
-            st["server"] = {"present": True, "pid_alive": server.pid_alive(info["pid"])}
+            st["server"] = {"present": True, "pid_alive": server.server_alive(info)}
             try:
                 st["models"] = server.models_by_status(info)
             except server.RouterError:
@@ -482,9 +484,9 @@ class GamingMode:
 
     # ---------------- pre_llm_call hook ----------------
     def hook_pre_llm_call(self, **kw):
-        """Block turns that would reach the local router while gaming mode is ON.
+        """Block turns that would reach the local runtime while gaming mode is ON.
 
-        Only calls whose model matches a model staged on the local router are
+        Only calls whose model matches a model listed by the local runtime are
         blocked; other models (e.g. a cloud provider) pass through untouched.
         Fails open on any internal error: worst case the model reloads, which
         the user can fix with ``/gaming off`` — never a lockout.
@@ -519,14 +521,14 @@ class GamingMode:
             deadline = time.time() + UNLOAD_WAIT_S
             while self.active:
                 info = self._info()
-                if not info or not server.pid_alive(info["pid"]):
+                if not info or not server.server_alive(info):
                     break
                 try:
                     busy = server.is_busy(info, self.models)
                 except Exception:
                     busy = False
                 if not busy:
-                    # The router busy flag is idle while a turn executes
+                    # The runtime busy flag is idle while a turn executes
                     # tools; a local-model turn still running would reload the
                     # model the moment it is unloaded. Wait for those too.
                     busy = self._local_turn_running()
@@ -537,9 +539,9 @@ class GamingMode:
                 time.sleep(BUSY_POLL_S)
 
             info = self._info()
-            if not info or not server.pid_alive(info["pid"]):
+            if not info or not server.server_alive(info):
                 self._set("unloaded", True)
-                self._set("note", "router is no longer running; nothing to unload")
+                self._set("note", "runtime is no longer running; nothing to unload")
                 return
             if not self.active:  # user turned gaming mode off while we were waiting
                 return
@@ -560,7 +562,7 @@ class GamingMode:
                     if all(statuses.get(i) not in (*server.RESIDENT, "sleeping") for i in ids):
                         break
                 except server.RouterError:
-                    break  # router gone == freed
+                    break  # runtime gone == freed
                 time.sleep(2)
             else:
                 confirmed = False
@@ -976,7 +978,7 @@ class GamingMode:
             bits.append(f"RAM available {ram['available']} of {ram['total']}")
         server = st.get("server") or {}
         srv = "server down" if not server.get("present") else (
-            "server ok" if server.get("pid_alive") else "server pid gone")
+            "server ok" if server.get("pid_alive") else "server gone")
         paused = st.get("paused_work")
         if paused:
             if len(paused) == 1:

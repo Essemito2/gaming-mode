@@ -51,7 +51,8 @@ _M = {
         "unloaded ({models}); no VRAM to free."
     ),
     "on_no_runtime": (
-        "No local model runtime found (no llama.cpp server) \u2014 there is nothing to "
+        "No local model runtime found (no Strata engine or llama.cpp server) "
+        "\u2014 there is nothing to "
         "pause. Enable a local runtime first."
     ),
     "on_server_error": (

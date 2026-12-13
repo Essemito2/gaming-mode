@@ -1,7 +1,8 @@
 """Unit tests for gaming-mode. Run with:  python -m unittest discover -s tests -v
 
-Uses a stub llama.cpp router (real HTTP server, in-process) and a dict-backed
-state, so the whole plugin logic is exercised without any Hermes import.
+Uses stub local runtimes — a llama.cpp router and a Strata engine (real HTTP
+servers, in-process) — and a dict-backed state, so the whole plugin logic is
+exercised without any Hermes import.
 """
 from __future__ import annotations
 
@@ -100,6 +101,13 @@ class PluginBase(unittest.TestCase):
         FakeRouter.unload_calls = 0
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
+        # hermetic: no real Strata instances may leak into these llama.cpp tests
+        _empty_strata = self.tmp / "no-strata"
+        _empty_strata.mkdir()
+        _strata_env = unittest.mock.patch.dict(
+            os.environ, {"HERMES_GAMING_STRATA_DIR": str(_empty_strata)})
+        _strata_env.start()
+        self.addCleanup(_strata_env.stop)
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeRouter)
         self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._t.start()
@@ -314,6 +322,12 @@ class TestGamingMode(PluginBase):
 
 
 class TestCatchup(unittest.TestCase):
+    def setUp(self):
+        # hermetic: recovery must not detect a real Strata engine
+        _env = unittest.mock.patch.dict(os.environ, {"HERMES_GAMING_STRATA_DIR": "/nonexistent"})
+        _env.start()
+        self.addCleanup(_env.stop)
+
     def _gm(self, since, auto_minutes):
         gm = core.GamingMode(state=FakeState(), server_info_path=Path("missing"))
         gm._set("active", True)
@@ -1341,6 +1355,225 @@ class TestStopAllLocal(PluginBase):
         resumed = sorted(kw["session_key"] for _c, kw in ctx.calls)
         self.assertEqual(resumed, ["telegram:A:main", "telegram:B:main",
                                    "telegram:C:main"])
+
+
+class FakeStrata(BaseHTTPRequestHandler):
+    """Stand-in for a Strata engine: /health, /status, /v1/models, /unload.
+
+    Mirrors the real engine's contract: /health needs no auth, /status and
+    /v1/models need the Bearer key, /unload needs the key plus a JSON body
+    (CSRF guard) and answers 409 while busy."""
+
+    loaded = True
+    busy = False
+    queued = 0
+    unload_calls = 0
+    key = "test-key"
+
+    def log_message(self, *args):  # silence
+        pass
+
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authed(self):
+        return self.headers.get("Authorization") == "Bearer " + FakeStrata.key
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/health":
+            self._send(200, {"status": "ok", "loaded": FakeStrata.loaded,
+                             "service": "strata"})
+        elif p == "/status":
+            if not self._authed():
+                self._send(401, {"error": "authentication_error"})
+                return
+            self._send(200, {"busy": FakeStrata.busy, "queued": FakeStrata.queued,
+                             "phase": "generating" if FakeStrata.busy else "idle"})
+        elif p == "/v1/models":
+            if not self._authed():
+                self._send(401, {"error": "authentication_error"})
+                return
+            st = "loaded" if FakeStrata.loaded else "unloaded"
+            self._send(200, {"data": [{"id": "StrataModel-30B",
+                                       "status": {"value": st}}]})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        self.rfile.read(length)
+        if self.path.split("?")[0] != "/unload":
+            self._send(400, {"error": "bad request"})
+        elif not self._authed():
+            self._send(401, {"error": "authentication_error"})
+        elif not self.headers.get("Content-Type", "").startswith("application/json"):
+            self._send(415, {"error": "send application/json"})
+        elif FakeStrata.busy:
+            self._send(409, {"status": "busy"})
+        else:
+            FakeStrata.loaded = False
+            FakeStrata.unload_calls += 1
+            self._send(200, {"status": "unloaded"})
+
+
+def _write_instance(tmp: Path, port: int, key: str = "test-key",
+                    model: str = "StrataModel-30B", name: str = "instance.json",
+                    mtime: float | None = None) -> Path:
+    """One Strata engine instance file under ``tmp/strata-instances``."""
+    d = tmp / "strata-instances"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    p.write_text(json.dumps({"host": "127.0.0.1", "port": port,
+                             "api_key": key, "model_name": model}))
+    if mtime is not None:
+        os.utime(p, (mtime, mtime))
+    return p
+
+
+class TestStrataRuntime(unittest.TestCase):
+    """The plugin against a stub Strata engine (real HTTP, in-process)."""
+
+    def setUp(self):
+        FakeStrata.loaded = True
+        FakeStrata.busy = False
+        FakeStrata.queued = 0
+        FakeStrata.unload_calls = 0
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.strata_dir = self.tmp / "strata-instances"
+        self.strata_dir.mkdir()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeStrata)
+        self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._t.start()
+        self.port = self._httpd.server_address[1]
+        self._env = unittest.mock.patch.dict(
+            os.environ, {"HERMES_GAMING_STRATA_DIR": str(self.strata_dir)})
+        self._env.start()
+        # no llama.cpp router configured except a dead endpoint file, which
+        # proves the router path is only reached when Strata is absent
+        self.router_json = _write_server_json(self.tmp, "http://127.0.0.1:1/v1")
+
+    def tearDown(self):
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def wait_for(self, pred, timeout=15.0, step=0.1):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred():
+                return True
+            time.sleep(step)
+        return False
+
+    def _kill_engine(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._httpd = None
+
+    def _gm(self):
+        return core.GamingMode(state=FakeState(), server_info_path=self.router_json)
+
+    def test_detection(self):
+        _write_instance(self.tmp, self.port)
+        info = server.server_info(self.router_json)
+        self.assertEqual(info["runtime"], "strata")
+        self.assertEqual(info["base"], f"http://127.0.0.1:{self.port}")
+        self.assertEqual(info["key"], "test-key")
+        self.assertEqual(info["model"], "StrataModel-30B")
+
+    def test_newest_instance_wins_and_stale_key_rejected(self):
+        # newest file carries a stale key (older instance of the same engine)
+        _write_instance(self.tmp, self.port, "stale-key",
+                        name="newest.json", mtime=time.time() + 100)
+        _write_instance(self.tmp, self.port, "test-key",
+                        name="older.json", mtime=time.time() - 100)
+        info = server.server_info(self.router_json)
+        self.assertEqual(info["runtime"], "strata")
+        self.assertEqual(info["key"], "test-key")
+
+    def test_strata_down_falls_back_to_router(self):
+        _write_instance(self.tmp, self.port)
+        self._kill_engine()  # instance file exists, engine is gone
+        info = server.server_info(self.router_json)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["runtime"], "llamacpp")
+
+    def test_on_unloads_and_blocks(self):
+        _write_instance(self.tmp, self.port)
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(self.wait_for(lambda: FakeStrata.unload_calls == 1))
+        self.assertFalse(FakeStrata.loaded)
+        # hook blocks the local model...
+        blocked = gm.hook_pre_llm_call(model="StrataModel-30B")
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked["action"], "block")
+        # ...but lets other (e.g. cloud) models through
+        self.assertIsNone(gm.hook_pre_llm_call(model="some-cloud-model"))
+        # off resumes
+        res2 = gm.op_off()
+        self.assertTrue(res2["success"])
+        self.assertFalse(gm.active)
+        self.assertIsNone(gm.hook_pre_llm_call(model="StrataModel-30B"))
+
+    def test_busy_drains_then_unloads(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.busy = True
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        threading.Timer(0.6, lambda: setattr(FakeStrata, "busy", False)).start()
+        self.assertTrue(self.wait_for(lambda: FakeStrata.unload_calls == 1))
+        self.assertFalse(FakeStrata.loaded)
+
+    def test_unload_busy_raises(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.busy = True
+        info = server.server_info(self.router_json)
+        with self.assertRaises(server.RouterError):
+            server.unload(info, "StrataModel-30B", timeout=2.0)
+
+    def test_is_busy_and_alive(self):
+        _write_instance(self.tmp, self.port)
+        info = server.server_info(self.router_json)
+        self.assertFalse(server.is_busy(info))
+        FakeStrata.busy = True
+        self.assertTrue(server.is_busy(info))
+        FakeStrata.busy = False
+        FakeStrata.queued = 2
+        self.assertTrue(server.is_busy(info))
+        FakeStrata.queued = 0
+        self.assertFalse(server.is_busy(info))
+        self._kill_engine()
+        self.assertFalse(server.is_busy(info))  # probe fails open
+        self.assertFalse(server.server_alive(info))
+
+    def test_status_lists_unloaded_model(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.loaded = False
+        gm = self._gm()
+        st = gm._status()
+        self.assertTrue(st["server"]["present"])
+        self.assertTrue(st["server"]["pid_alive"])
+        self.assertEqual(st["models"], {"StrataModel-30B": "unloaded"})
+
+    def test_no_runtime(self):
+        # empty Strata dir + no router endpoint file -> nothing to pause
+        gm = core.GamingMode(state=FakeState(),
+                             server_info_path=self.tmp / "missing" / "server.json")
+        res = gm.op_on()
+        self.assertFalse(res["success"])
+        self.assertIn("No local model runtime", res["error"])
 
 
 if __name__ == "__main__":

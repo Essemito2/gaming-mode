@@ -2,7 +2,7 @@
   "block": "⚡ **Oyun modu etkin** — yerel model yüklenmediği için bu tur işlenmedi. Devam eden çalışma duraklatıldı ve VRAM boşaltılıyor. Oyundan çıktığında devam etmek için `/gaming off` gönder: açık oturumlar kaldıkları yerden devam eder ve model ilk istekte yeniden yüklenir.",
   "on_ok": "Oyun modu AÇIK — yeni model turları engellendi. {models}, devam eden çalışma biter bitmez boşaltılacak; onay için `/gaming status`'a bak.",
   "on_ok_already_unloaded": "Oyun modu AÇIK — yeni model turları engellendi. Model zaten boşaltılmıştı ({models}); boşaltılacak VRAM yok.",
-  "on_no_runtime": "Yerel model çalışma zamanı bulunamadı (llama.cpp sunucusu yok) — duraklatılacak bir şey yok. Önce yerel bir çalışma zamanı etkinleştir.",
+  "on_no_runtime": "Yerel model çalışma zamanı bulunamadı (Strata motoru veya llama.cpp sunucusu yok) — duraklatılacak bir şey yok. Önce yerel bir çalışma zamanı etkinleştir.",
   "on_server_error": "Yerel model sunucusuna ulaşılamıyor ({error}). Oyun modu etkinleştirilmedi.",
   "on_already": "Oyun modu zaten AÇIK ({since} itibarıyla).",
   "no_models": "router'ın hazır bekleyen modeli yok — duraklatılacak bir şey yok",

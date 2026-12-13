@@ -2,7 +2,7 @@
   "block": "⚡ **Gaming mód aktív** — a helyi modell nincs betöltve, ezért ez a kör nem dolgozódott fel. A folyamatban lévő munka szüneteltetve lett, a VRAM felszabadítása folyamatban van. Amikor kész vagy, küldd a `/gaming off` parancsot a folytatáshoz: a megnyitott munkamenetek onnan folytatják, ahol abbamaradtak, a modell pedig az első kérésnél betöltődik újra.",
   "on_ok": "Gaming mód BE — az új modellkörök blokkolva. {models} kibocsátása megtörténik, amint a folyamatban lévő munka befejeződik; a megerősítéshez nézd meg a `/gaming status` kimenetét.",
   "on_ok_already_unloaded": "Gaming mód BE — az új modellkörök blokkolva. A modell már korábban kibocsátva lett ({models}); nincs felszabadítanivaló VRAM.",
-  "on_no_runtime": "Nincs helyi modell futtatókörnyezet (nincs llama.cpp szerver) — nincs mi szüneteltethető. Először engedélyez egy helyi futtatókörnyezetet.",
+  "on_no_runtime": "Nincs helyi modell futtatókörnyezet (nincs Strata-motor vagy llama.cpp szerver) — nincs mi szüneteltethető. Először engedélyez egy helyi futtatókörnyezetet.",
   "on_server_error": "A helyi modell szervere nem elérhető ({error}). A gaming mód nem lett aktiválva.",
   "on_already": "A gaming mód már BE van (a(z) {since} időpontja óta).",
   "no_models": "a routerben nincs előkészített modell — nincs mi szüneteltethető",
