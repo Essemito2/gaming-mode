@@ -170,8 +170,9 @@ it** (installed plugins ship opt-in).
 - **Status-bar chip** — 🎮 ON / off / … with the mode state. Since v0.7.0
   clicking it **toggles gaming mode** (on ↔ off, same guarded operation the
   page button runs): a single click by default, or a double click if that is
-  the setting below — in double-click mode a lone click still opens the page
-  (⌘K → *Gaming Mode: open settings* always does).
+  the setting below — in double-click mode a lone click does nothing (since
+  v0.7.1); the page stays reachable from the sidebar entry and ⌘K → *Gaming
+  Mode: open settings*.
 - **Settings page** — toggle, daily auto-off time, the chip's click behaviour
   (single/double, see below), and the same live status the chat command
   shows: active since, loaded models, paused chats, memory counters. It polls
@@ -228,12 +229,14 @@ verified yet. Last full test run: 2026-12-14 (117 tests,
   the settings page and the toasts still need a live re-verification on the
   desktop app after the 2026-12-13 rendering fix — a desktop-app restart or
   rescan is required.
-- **Chip toggle (v0.7.0):** the `chip_click` setting is unit-tested (default,
-  normalisation, corrupt-state fallback, JSON payload) and the settings route
-  accepts it; the chip wiring itself (single/double-click detection, the busy
-  state, the error toast, the page's two buttons) needs a live re-verification
-  on the desktop app — the `/settings` route change requires a gateway
-  restart, and the desktop half hot-reloads.
+- **Chip toggle (v0.7.0, lone-click adjusted v0.7.1):** the `chip_click`
+  setting is unit-tested (default, normalisation, corrupt-state fallback,
+  JSON payload) and the settings route accepts it; the chip wiring itself
+  (single/double-click detection, the busy state, the error toast, the
+  page's two buttons, and since v0.7.1 the lone-click-does-nothing rule)
+  still needs a live re-verification on the desktop app — v0.7.0's
+  `/settings` route change required a gateway restart; v0.7.1 is JS-only,
+  so it needs a desktop-app restart or rescan, nothing else.
 - **Typing indicator on injected turns:** the auto-resume and catch-up turns
   are plugin-injected, and injected turns currently run without the
   platform's "typing…" indicator. That is a Hermes core bug, not a plugin

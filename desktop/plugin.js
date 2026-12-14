@@ -13,7 +13,7 @@
  * Since v0.7.0 the status-bar chip itself toggles the mode: one click (or a
  * double click, per the "Status-bar chip" setting on the page — stored in the
  * plugin state, so every device reads the same choice) flips between on and
- * off; in double-click mode a lone click still opens this page.
+ * off; in double-click mode a lone click does nothing (since v0.7.1).
  */
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useState } from 'react'
@@ -137,7 +137,7 @@ function GamingChip() {
   const actionLine = !loaded
     ? 'Waiting for the gateway…'
     : mode === 'double'
-      ? `Double-click to turn ${active ? 'off' : 'on'} · click to open settings`
+      ? `Double-click to turn ${active ? 'off' : 'on'}`
       : `Click to turn ${active ? 'off' : 'on'}`
   const tip = stateLine + '\n' + actionLine
 
@@ -163,13 +163,14 @@ function GamingChip() {
     if (mode === 'double') {
       if (_dblTimer) {
         // Second click inside the window: cancel the pending lone-click
-        // action (which would open settings) and toggle instead.
+        // wait and toggle instead.
         clearTimeout(_dblTimer)
         _dblTimer = null
       } else {
+        // Lone click (v0.7.1): does nothing — the timer only waits to see
+        // whether a second click follows within the window.
         _dblTimer = setTimeout(() => {
           _dblTimer = null
-          host.navigate(PAGE)
         }, DBL_WINDOW_MS)
         return
       }
@@ -397,7 +398,7 @@ function GamingPage() {
           }),
           jsx('div', {
             style: { fontSize: '12px', opacity: 0.65, marginBottom: '10px' },
-            children: 'What clicking the \u{1F3AE} chip does: toggle gaming mode on a single click, or require a double click (a lone click then opens this page). Stored on the gateway, so every device reads the same choice.',
+            children: 'What clicking the \u{1F3AE} chip does: toggle gaming mode on a single click, or require a double click (a lone click then does nothing). Stored on the gateway, so every device reads the same choice.',
           }),
           jsxs('div', {
             style: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
