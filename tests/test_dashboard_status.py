@@ -124,6 +124,40 @@ class DashboardStatusTest(unittest.TestCase):
         self.assertIn('"active":true', text.replace(" ", ""))
 
 
+class ChipClickSettingTest(unittest.TestCase):
+    """v0.7.0: the status-bar chip's toggle trigger in the badge payload."""
+
+    def test_defaults_to_single(self):
+        # Missing key (state predates v0.7.0, or hand-edited) -> "single",
+        # the direct click-to-toggle the chip shipped with.
+        self.assertEqual(
+            dashboard_status.build_status({})["chip_click"], "single")
+
+    def test_double_passes_through(self):
+        payload = dashboard_status.build_status({"chip_click": "double"})
+        self.assertEqual(payload["chip_click"], "double")
+
+    def test_normalisation_rules(self):
+        n = dashboard_status.normalize_chip_click
+        self.assertEqual(n("DOUBLE"), "double")
+        self.assertEqual(n(" double "), "double")
+        self.assertEqual(n("single"), "single")
+        # Garbage falls back to "single" — one rule shared by the snapshot,
+        # the settings route and the desktop chip.
+        self.assertEqual(n("triple"), "single")
+        self.assertEqual(n(None), "single")
+        self.assertEqual(n(42), "single")
+        self.assertEqual(n(""), "single")
+
+    def test_corrupt_state_value_falls_back(self):
+        payload = dashboard_status.build_status({"chip_click": ["double"]})
+        self.assertEqual(payload["chip_click"], "single")
+
+    def test_payload_is_json_serialisable(self):
+        payload = dashboard_status.build_status({"chip_click": "double"})
+        json.dumps(payload)
+
+
 class SessionDeadlineConsistencyTest(unittest.TestCase):
     """The badge deadline must equal the one the daily loop fires on."""
 

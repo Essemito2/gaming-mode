@@ -42,7 +42,11 @@ def _gaming_pkg():
 _gaming_pkg()
 
 from gaming import vram  # noqa: E402
-from gaming.dashboard_status import build_status, read_state_file  # noqa: E402
+from gaming.dashboard_status import (  # noqa: E402
+    build_status,
+    normalize_chip_click,
+    read_state_file,
+)
 
 
 def _state_path() -> Path:
@@ -174,41 +178,73 @@ async def settings() -> dict:
             "auto_off": None if auto_minutes is None
             else f"{int(auto_minutes) // 60:02d}:{int(auto_minutes) % 60:02d}",
             "allow_gateway_injection": inject_ok,
+            # v0.7.0: the chip's toggle trigger ("single" | "double").
+            "chip_click": normalize_chip_click(st.get("chip_click")),
         }
     return await asyncio.to_thread(_read)
 
 
 @router.post("/settings")
 async def set_settings(request: Request) -> dict:
-    """Set or clear the daily auto-off time. ``{"auto_off": "HH:MM"}`` arms it,
+    """Set plugin preferences. Accepts ``auto_off`` and/or ``chip_click``
+    (at least one key required, each applied independently).
+
+    ``auto_off``: ``{"auto_off": "HH:MM"}`` arms the daily auto-off,
     ``{"auto_off": null}`` disables it. The live plugin's timer loop re-reads
     ``auto_minutes`` every tick, so a schedule already running picks the change
     up on its own; a timer is only armed here on the off->on transition (when
-    nothing is running yet), which keeps a single auto-off timer alive."""
+    nothing is running yet), which keeps a single auto-off timer alive.
+
+    ``chip_click`` (v0.7.0): ``{"chip_click": "single"|"double"}`` chooses the
+    status-bar chip's toggle trigger — a single click toggles, or a double
+    click toggles (a lone click then opens the settings page). Stored in the
+    plugin state, so every surface reads the same choice.
+    """
     body = await _json_body(request)
-    if "auto_off" not in body:
-        return {"success": False, "error": "auto_off required (HH:MM or null)"}
-    raw = body["auto_off"]
+    if "auto_off" not in body and "chip_click" not in body:
+        return {"success": False,
+                "error": "auto_off (HH:MM or null) and/or chip_click ('single'/'double') required"}
+    raw = body.get("auto_off")
+    has_chip = "chip_click" in body
+    raw_chip = body.get("chip_click")
 
     def _apply():
         gm = _gaming_mode()
-        old = gm.auto_minutes
-        if raw is None:
-            gm._set("auto_minutes", None)
-            gm._set("auto_hour", None)
-            return {"success": True, "auto_off": None,
-                    "message": "Auto-off disabled."}
-        parsed = _parse_hhmm(raw)
-        if parsed is None:
-            return {"success": False, "error": "auto_off must be HH:MM (24h) or null"}
-        h, m = parsed
-        minutes = h * 60 + m
-        gm._set("auto_minutes", minutes)
-        gm._set("auto_hour", None)
-        if old is None:
-            gm._start_timer()  # nothing was scheduled -> arm the one timer
-        return {"success": True, "auto_off": f"{h:02d}:{m:02d}",
-                "message": f"Auto-off set to {h:02d}:{m:02d} daily."}
+        out: dict = {"success": True}
+        if has_chip:
+            if not isinstance(raw_chip, str):
+                return {"success": False,
+                        "error": "chip_click must be 'single' or 'double'"}
+            mode = raw_chip.strip().lower()
+            if mode not in ("single", "double"):
+                return {"success": False,
+                        "error": "chip_click must be 'single' or 'double'"}
+            gm._set("chip_click", mode)
+            out["chip_click"] = mode
+        if "auto_off" in body:
+            old = gm.auto_minutes
+            if raw is None:
+                gm._set("auto_minutes", None)
+                gm._set("auto_hour", None)
+                out["auto_off"] = None
+                out["message"] = "Auto-off disabled."
+            else:
+                parsed = _parse_hhmm(raw)
+                if parsed is None:
+                    return {"success": False,
+                            "error": "auto_off must be HH:MM (24h) or null"}
+                h, m = parsed
+                minutes = h * 60 + m
+                gm._set("auto_minutes", minutes)
+                gm._set("auto_hour", None)
+                if old is None:
+                    gm._start_timer()  # nothing was scheduled -> arm the one timer
+                out["auto_off"] = f"{h:02d}:{m:02d}"
+                out["message"] = f"Auto-off set to {h:02d}:{m:02d} daily."
+        elif has_chip:
+            out["message"] = (f"Status-bar chip: {out['chip_click']} click "
+                              f"{'toggles' if out['chip_click'] == 'single' else 'double-click toggles'} gaming mode.")
+        return out
 
     try:
         return await asyncio.to_thread(_apply)

@@ -167,11 +167,21 @@ system — after a desktop-app restart or rescan it appears under
 **Settings → Plugins** as **Gaming Mode** and stays **off until you enable
 it** (installed plugins ship opt-in).
 
-- **Status-bar chip** — 🎮 ON / off / … with the mode state; clicking it
-  (or ⌘K → *Gaming Mode: open settings*) opens the page.
-- **Settings page** — toggle, daily auto-off time, and the same live status
-  the chat command shows: active since, loaded models, paused chats, memory
-  counters. It polls `GET /api/plugins/gaming-mode/status` every 5 s.
+- **Status-bar chip** — 🎮 ON / off / … with the mode state. Since v0.7.0
+  clicking it **toggles gaming mode** (on ↔ off, same guarded operation the
+  page button runs): a single click by default, or a double click if that is
+  the setting below — in double-click mode a lone click still opens the page
+  (⌘K → *Gaming Mode: open settings* always does).
+- **Settings page** — toggle, daily auto-off time, the chip's click behaviour
+  (single/double, see below), and the same live status the chat command
+  shows: active since, loaded models, paused chats, memory counters. It polls
+  `GET /api/plugins/gaming-mode/status` every 5 s.
+- **Chip click behaviour (v0.7.0)** — *Single click toggles* (default) or
+  *Double click toggles*, chosen on the settings page. Stored server-side in
+  the plugin state (`chip_click`), so the desktop app, the webapp and any
+  phone browser all read the same choice from the shared status snapshot;
+  the chip shows `…` while a toggle is in flight and raises an error toast
+  if the command fails.
 - **⌘K palette commands** — open the page, turn on, turn off.
 - **Toasts** — every real state transition (chat `/gaming on|off`, palette
   commands, the daily auto-off timer, the boot catch-up) broadcasts a
@@ -179,8 +189,8 @@ it** (installed plugins ship opt-in).
   (`broadcast_plugin_event`); the desktop half turns it into a notification
   toast with an *Open settings* action. Replayed events (reconnects) refresh
   the chip silently.
-- **Control routes.** The page's toggle and auto-off time go through
-  `POST /api/plugins/gaming-mode/command` and `/settings`
+- **Control routes.** The page's toggle, auto-off time and the chip click
+  behaviour go through `POST /api/plugins/gaming-mode/command` and `/settings`
   (`dashboard/plugin_api.py`); those routes are mounted by the gateway at
   start, so backend changes need a gateway restart. While the API is
   unreachable the chip and page degrade gracefully — the chat side is
@@ -188,8 +198,8 @@ it** (installed plugins ship opt-in).
 
 ## Verification status
 
-What the 112 unit tests cover, what has been checked live, and what is not
-verified yet. Last full test run: 2026-12-13 (112 tests,
+What the 117 unit tests cover, what has been checked live, and what is not
+verified yet. Last full test run: 2026-12-14 (117 tests,
 `python3 -m unittest discover -s tests`).
 
 ### Verified live
@@ -218,6 +228,12 @@ verified yet. Last full test run: 2026-12-13 (112 tests,
   the settings page and the toasts still need a live re-verification on the
   desktop app after the 2026-12-13 rendering fix — a desktop-app restart or
   rescan is required.
+- **Chip toggle (v0.7.0):** the `chip_click` setting is unit-tested (default,
+  normalisation, corrupt-state fallback, JSON payload) and the settings route
+  accepts it; the chip wiring itself (single/double-click detection, the busy
+  state, the error toast, the page's two buttons) needs a live re-verification
+  on the desktop app — the `/settings` route change requires a gateway
+  restart, and the desktop half hot-reloads.
 - **Typing indicator on injected turns:** the auto-resume and catch-up turns
   are plugin-injected, and injected turns currently run without the
   platform's "typing…" indicator. That is a Hermes core bug, not a plugin

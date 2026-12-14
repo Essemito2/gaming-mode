@@ -9,6 +9,11 @@
  * real operations (stop every running local-model turn across all chats,
  * unload the model, then auto-resume the paused work). Auto-off is edited here
  * too and picked up by the plugin's own timer.
+ *
+ * Since v0.7.0 the status-bar chip itself toggles the mode: one click (or a
+ * double click, per the "Status-bar chip" setting on the page — stored in the
+ * plugin state, so every device reads the same choice) flips between on and
+ * off; in double-click mode a lone click still opens this page.
  */
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useState } from 'react'
@@ -95,28 +100,91 @@ async function saveAutoOff(value) {
   }
 }
 
+// v0.7.0: the chip's toggle trigger ("single" | "double"), persisted server-
+// side in the plugin state so the desktop app, the webapp and any phone
+// browser all read the same choice from the shared status snapshot.
+async function saveChipClick(value) {
+  if (!_ctx) return { success: false, error: 'not ready' }
+  try {
+    const res = await _ctx.rest('/settings', { method: 'POST', body: { chip_click: value } })
+    refreshStatus()
+    return res || {}
+  } catch (err) {
+    return { success: false, error: String((err && err.message) || err) }
+  }
+}
+
 // --------------------------------------------------------------------------
 // Status-bar chip
 // --------------------------------------------------------------------------
+// Double-click detection (v0.7.0): module-level because the chip is a single
+// instance; the pending-single-click timer is cleared on dispose.
+let _dblTimer = null
+const DBL_WINDOW_MS = 320
+
 function GamingChip() {
   const status = useValue($status)
+  const [busy, setBusy] = useState(false)
   const loaded = !!status
   const active = !!(status && status.active)
   const models = (status && status.models) || []
-  const label = loaded ? (active ? 'ON' : 'off') : '…'
-  const tip = active
+  const mode = (status && status.chip_click) === 'double' ? 'double' : 'single'
+  const label = busy || !loaded ? '…' : active ? 'ON' : 'off'
+  const stateLine = active
     ? 'Gaming Mode ON — local models paused' +
-      (models.length ? ': ' + models.join(', ') : '') +
-      '\nClick to open settings'
-    : 'Gaming Mode off — local models active\nClick to open settings'
+      (models.length ? ': ' + models.join(', ') : '')
+    : 'Gaming Mode off — local models active'
+  const actionLine = !loaded
+    ? 'Waiting for the gateway…'
+    : mode === 'double'
+      ? `Double-click to turn ${active ? 'off' : 'on'} · click to open settings`
+      : `Click to turn ${active ? 'off' : 'on'}`
+  const tip = stateLine + '\n' + actionLine
+
+  async function toggle() {
+    if (busy || !loaded) return
+    setBusy(true)
+    const res = await runCommand(active ? 'off' : 'on')
+    setBusy(false)
+    if (res && res.success === false) {
+      // The state-change toast only fires on a real transition; a failed
+      // command gets its own feedback (the chip has no room for text).
+      host.notify({
+        kind: 'error',
+        icon: 'game',
+        title: 'Gaming Mode',
+        message: 'Could not run the command: ' + ((res && res.error) || 'unknown error'),
+      })
+    }
+  }
+
+  function onClick() {
+    if (busy || !loaded) return
+    if (mode === 'double') {
+      if (_dblTimer) {
+        // Second click inside the window: cancel the pending lone-click
+        // action (which would open settings) and toggle instead.
+        clearTimeout(_dblTimer)
+        _dblTimer = null
+      } else {
+        _dblTimer = setTimeout(() => {
+          _dblTimer = null
+          host.navigate(PAGE)
+        }, DBL_WINDOW_MS)
+        return
+      }
+    }
+    toggle()
+  }
+
   return jsxs('div', {
-    onClick: () => host.navigate(PAGE),
+    onClick,
     title: tip,
     style: {
       display: 'inline-flex',
       alignItems: 'center',
       gap: '4px',
-      cursor: 'pointer',
+      cursor: busy ? 'default' : 'pointer',
       padding: '0 6px',
       borderRadius: '6px',
       opacity: active ? 1 : 0.55,
@@ -172,6 +240,9 @@ function GamingPage() {
   const [feedback, setFeedback] = useState(null)
   const [timeDraft, setTimeDraft] = useState('')
   const [savingTime, setSavingTime] = useState(false)
+  const [savingChip, setSavingChip] = useState(false)
+  // v0.7.0: the chip's toggle trigger, mirrored from the live snapshot.
+  const chipMode = (status && status.chip_click) === 'double' ? 'double' : 'single'
 
   // Pre-fill the time input from the live schedule once.
   useEffect(() => {
@@ -192,6 +263,19 @@ function GamingPage() {
       })
     } else {
       setFeedback({ ok: false, text: (res && res.error) || 'Command failed.' })
+    }
+  }
+
+  async function saveChip(mode) {
+    if (mode === chipMode || savingChip) return
+    setSavingChip(true)
+    setFeedback(null)
+    const res = await saveChipClick(mode)
+    setSavingChip(false)
+    if (res && res.success) {
+      setFeedback({ ok: true, text: res.message || 'Chip setting updated.' })
+    } else {
+      setFeedback({ ok: false, text: (res && res.error) || 'Could not save the chip setting.' })
     }
   }
 
@@ -298,6 +382,45 @@ function GamingPage() {
         }),
       ] }),
 
+      // ---- status-bar chip (v0.7.0) ----
+      jsxs('div', {
+        style: {
+          border: '1px solid var(--border, rgba(128,128,128,0.2))',
+          borderRadius: '10px',
+          padding: '14px 16px',
+          marginBottom: '18px',
+        },
+        children: [
+          jsx('div', {
+            style: { fontSize: '13px', fontWeight: 600, marginBottom: '8px' },
+            children: 'Status-bar chip',
+          }),
+          jsx('div', {
+            style: { fontSize: '12px', opacity: 0.65, marginBottom: '10px' },
+            children: 'What clicking the \u{1F3AE} chip does: toggle gaming mode on a single click, or require a double click (a lone click then opens this page). Stored on the gateway, so every device reads the same choice.',
+          }),
+          jsxs('div', {
+            style: { display: 'flex', gap: '8px', flexWrap: 'wrap' },
+            children: [
+              jsx(Button, {
+                variant: chipMode === 'single' ? 'default' : 'secondary',
+                size: 'sm',
+                disabled: savingChip,
+                onClick: () => saveChip('single'),
+                children: 'Single click toggles',
+              }),
+              jsx(Button, {
+                variant: chipMode === 'double' ? 'default' : 'secondary',
+                size: 'sm',
+                disabled: savingChip,
+                onClick: () => saveChip('double'),
+                children: 'Double click toggles',
+              }),
+            ],
+          }),
+        ],
+      }),
+
       // ---- auto-off ----
       jsxs('div', {
         style: {
@@ -384,7 +507,7 @@ export default {
   id: PLUGIN_ID,
   name: 'Gaming Mode',
   description:
-    'Pause local inference (Strata / llama.cpp) to free VRAM for gaming, with a status chip and settings page.',
+    'Pause local inference (Strata / llama.cpp) to free VRAM for gaming. The status-bar chip toggles the mode (single/double click, your choice) and a settings page covers live status, auto-off and chip behaviour.',
   defaultEnabled: true,
 
   register(ctx) {
@@ -474,6 +597,10 @@ export default {
     }
 
     ctx.onDispose(() => {
+      if (_dblTimer) {
+        clearTimeout(_dblTimer)
+        _dblTimer = null
+      }
       _ctx = null
       $status.set(null)
     })
