@@ -72,47 +72,18 @@ async def status() -> dict:
 # The backend runs in the SAME process as the gateway, so it can drive the
 # plugin's real operations. It cannot share the live plugin's module state, so
 # it builds its own GamingMode over the file-backed PluginState (the single
-# source of truth both the backend and the live plugin read/write) and injects
-# resume messages through the gateway injector via a minimal context shim.
+# source of truth both the backend and the live plugin read/write). Resume is
+# manual: no message is ever injected into a chat (catalog review, 2026-12).
 # ---------------------------------------------------------------------------
 
 _ALLOWED_OPS = ("on", "off")
 
 
-class _GatewayInjectCtx:
-    """Minimal ``PluginContext`` stand-in so ``plugins_injection`` can route a
-    resume into the live gateway from this backend. ``plugins_injection`` only
-    touches ``_manager``, ``plugin_id`` and ``_gateway_injection_allowed()``,
-    so this is all it needs. Fail-closed on anything unexpected."""
-
-    plugin_id = "gaming-mode"
-
-    def __init__(self) -> None:
-        from hermes_cli.plugins import get_plugin_manager
-        self._manager = get_plugin_manager()
-
-    def _gateway_injection_allowed(self) -> bool:
-        try:
-            from hermes_cli.config import load_config_readonly
-            from hermes_cli.plugins_state import _plugin_settings_entry
-            cfg = load_config_readonly() or {}
-            entry = _plugin_settings_entry(cfg, self.plugin_id) or {}
-            return entry.get("allow_gateway_injection") is True
-        except Exception:
-            return False
-
-    def inject_message(self, content, role: str = "user", *,
-                       session_key: str | None = None, origin=None) -> bool:
-        from hermes_cli.plugins_injection import inject_plugin_message
-        return inject_plugin_message(self, content, role,
-                                     session_key=session_key, origin=origin)
-
-
 def _gaming_mode():
-    """A GamingMode bound to the file-backed state + the gateway injector."""
+    """A GamingMode bound to the file-backed state (no injection: resume is manual)."""
     from gaming.core import GamingMode
     from hermes_cli.plugins_state import PluginState
-    return GamingMode(state=PluginState("gaming-mode"), ctx=_GatewayInjectCtx())
+    return GamingMode(state=PluginState("gaming-mode"))
 
 
 def _parse_hhmm(value) -> tuple[int, int] | None:
@@ -142,9 +113,9 @@ async def _json_body(request: Request) -> dict:
 @router.post("/command")
 async def command(request: Request) -> dict:
     """Run a gaming-mode operation ('on' | 'off') exactly as the slash command
-    does: 'on' blocks new local turns + stops every running local turn in all
-    chats and unloads the model; 'off' reloads it and auto-resumes the paused
-    chats. Runs off the event loop (blocking probes + turn interrupts)."""
+    does: 'on' blocks new local turns and unloads the model once the runtime is
+    idle (running turns finish on their own); 'off' unblocks (the model reloads
+    on the first request). Runs off the event loop (blocking probes)."""
     body = await _json_body(request)
     op = str(body.get("op") or "").strip().lower()
     if op not in _ALLOWED_OPS:
@@ -166,18 +137,10 @@ async def settings() -> dict:
         from hermes_cli.plugins_state import PluginState
         st = PluginState("gaming-mode")
         auto_minutes = st.get("auto_minutes")
-        try:
-            from hermes_cli.config import load_config_readonly
-            from hermes_cli.plugins_state import _plugin_settings_entry
-            entry = _plugin_settings_entry(load_config_readonly() or {}, "gaming-mode") or {}
-            inject_ok = entry.get("allow_gateway_injection") is True
-        except Exception:
-            inject_ok = False
         return {
             "auto_minutes": auto_minutes,
             "auto_off": None if auto_minutes is None
             else f"{int(auto_minutes) // 60:02d}:{int(auto_minutes) % 60:02d}",
-            "allow_gateway_injection": inject_ok,
             # v0.7.0: the chip's toggle trigger ("single" | "double").
             "chip_click": normalize_chip_click(st.get("chip_click")),
         }

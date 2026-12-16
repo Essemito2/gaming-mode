@@ -6,9 +6,9 @@
  * ESM, no build step: the runtime loader hot-reloads this file.
  *
  * The backend runs in the gateway process, so "Turn on / Turn off" drive the
- * real operations (stop every running local-model turn across all chats,
- * unload the model, then auto-resume the paused work). Auto-off is edited here
- * too and picked up by the plugin's own timer.
+ * real operations (block new model turns, unload the model once the runtime is
+ * idle — running turns finish on their own). Auto-off is edited here too and
+ * picked up by the plugin's own timer.
  *
  * Since v0.7.0 the status-bar chip itself toggles the mode: one click (or a
  * double click, per the "Status-bar chip" setting on the page — stored in the
@@ -42,22 +42,22 @@ const TOASTS = {
     kind: 'info',
     accentColor: '#e3b341',
     title: 'Gaming Mode on',
-    message: 'Local models paused — VRAM is free for gaming.',
+    message: 'Local models unloaded — VRAM is free for gaming.',
   },
   off: {
     kind: 'success',
     title: 'Gaming Mode off',
-    message: 'Local models resumed.',
+    message: 'Local models active again.',
   },
   auto_off: {
     kind: 'info',
     title: 'Gaming Mode auto-off',
-    message: 'Daily auto-off fired — local models resumed.',
+    message: 'Daily auto-off fired — gaming mode is off.',
   },
   auto_off_catchup: {
     kind: 'info',
     title: 'Gaming Mode auto-off',
-    message: 'Missed auto-off fired at boot — local models resumed.',
+    message: 'Missed auto-off fired at boot — gaming mode is off.',
   },
 }
 
@@ -131,7 +131,7 @@ function GamingChip() {
   const mode = (status && status.chip_click) === 'double' ? 'double' : 'single'
   const label = busy || !loaded ? '…' : active ? 'ON' : 'off'
   const stateLine = active
-    ? 'Gaming Mode ON — local models paused' +
+    ? 'Gaming Mode ON — local models unloaded' +
       (models.length ? ': ' + models.join(', ') : '')
     : 'Gaming Mode off — local models active'
   const actionLine = !loaded
@@ -235,7 +235,6 @@ function GamingPage() {
   const status = useValue($status)
   const active = !!(status && status.active)
   const models = (status && status.models) || []
-  const paused = (status && status.paused) || 0
   const autoOff = status && status.auto_off
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState(null)
@@ -259,8 +258,8 @@ function GamingPage() {
       setFeedback({
         ok: true,
         text: active
-          ? 'Gaming mode off — local models are resuming; paused chats will continue.'
-          : 'Gaming mode on — running local-model turns were stopped and the model unloaded.',
+          ? 'Gaming mode off — local models are active again.'
+          : 'Gaming mode on — new model turns are blocked; the model unloads once the runtime is idle.',
       })
     } else {
       setFeedback({ ok: false, text: (res && res.error) || 'Command failed.' })
@@ -338,8 +337,8 @@ function GamingPage() {
       jsx('p', {
         style: { opacity: 0.65, fontSize: '13px', marginTop: '2px', marginBottom: '18px' },
         children: active
-          ? 'Local models are paused so your GPU is free. Paused chats resume when you turn it off.'
-          : 'Local models are active. Turn gaming mode on to pause them and free VRAM.',
+          ? 'Local models are unloaded so your GPU is free. They reload on the first request after you turn gaming mode off.'
+          : 'Local models are active. Turn gaming mode on to free VRAM.',
       }),
 
       // ---- status card ----
@@ -353,10 +352,6 @@ function GamingPage() {
         children: [
           jsx(Row, { label: 'Active since', children: sinceLine }),
           jsx(Row, { label: 'Local models', children: models.length ? models.join(', ') : '—' }),
-          jsx(Row, {
-            label: 'Paused chats',
-            children: paused > 0 ? `${paused} waiting to resume` : 'none',
-          }),
           jsx(Row, { label: 'Memory', children: fmtMemory(status && status.memory) }),
           autoOff && autoOff !== 'off'
             ? jsx(Row, { label: 'Auto-off', children: `${autoOff} daily` })
@@ -378,8 +373,8 @@ function GamingPage() {
               ? 'Turning off…'
               : 'Turning on…'
             : active
-              ? 'Turn gaming mode off (resume local models)'
-              : 'Turn gaming mode on (pause local models)',
+              ? 'Turn gaming mode off'
+              : 'Turn gaming mode on (free VRAM)',
         }),
       ] }),
 
@@ -549,7 +544,7 @@ export default {
       data: {
         id: 'gaming-mode.open',
         label: 'Gaming Mode: open settings',
-        keywords: ['gaming', 'vram', 'local model', 'pause'],
+        keywords: ['gaming', 'vram', 'local model'],
         run: () => host.navigate(PAGE),
       },
     })
@@ -558,8 +553,8 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'gaming-mode.on',
-        label: 'Gaming Mode: turn on (pause local models)',
-        keywords: ['gaming', 'pause', 'free vram'],
+        label: 'Gaming Mode: turn on (free VRAM)',
+        keywords: ['gaming', 'free vram', 'unload'],
         run: () => runCommand('on'),
       },
     })
@@ -568,8 +563,8 @@ export default {
       area: PALETTE_AREA,
       data: {
         id: 'gaming-mode.off',
-        label: 'Gaming Mode: turn off (resume local models)',
-        keywords: ['gaming', 'resume', 'local model'],
+        label: 'Gaming Mode: turn off (reload models)',
+        keywords: ['gaming', 'local model', 'reload'],
         run: () => runCommand('off'),
       },
     })

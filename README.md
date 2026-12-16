@@ -1,134 +1,83 @@
 # gaming-mode (Hermes plugin)
 
 Pause local inference — [Strata](https://github.com/Niko1221/Strata) or
-[llama.cpp](https://github.com/ggml-org/llama.cpp) — to free VRAM
-for gaming, from anywhere you can talk to Hermes (CLI, Telegram, Web UI, TUI).
+llama.cpp — to free VRAM for gaming. `/gaming on` blocks new model turns and
+unloads the model once the running work finishes — the wait has no
+deadline and turns are never interrupted. `/gaming off` unblocks: open sessions continue
+on their next message and the model reloads on the first request.
 
-`/gaming on` blocks new model turns and frees the VRAM, and on Hermes 1.0.0 it
-also **stops every running local-model turn — in all chats** — the same hard
-interrupt the Stop button uses — pausing in-flight work (not losing it), then
-unloads the model. `/gaming off` resumes: open sessions continue where they
-left off (conversation state is on disk), the paused work auto-resumes, and
-the model reloads lazily on the first request — native runtime behaviour, no
-restart.
+The model-callable `gaming` tool is **read-only** (`status`): on a shared
+gateway a model must not be able to block, stop or resume other sessions'
+work (catalog review, 2026-12). `on`/`off`/`auto` are user-initiated only —
+slash command, dashboard, desktop app.
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; on Hermes 1.0.0 every running local-model turn (all chats) is stopped (paused, resumable — v0.4.0), and the model unloads. |
-| `/gaming off` | Gaming mode OFF. Everything resumes; the model reloads on the first request. Paused work auto-resumes: each paused chat gets an injected continue message (v0.3.1). |
-| `/gaming status` | Live snapshot: mode, per-model status, GPU/RAM usage, auto-off schedule. |
-| `/gaming auto 5:30` | Daily auto-off at 05:30 local time (HH:MM; a bare hour like `5` means 05:00). |
-| `/gaming auto` | Show the current auto-off schedule. |
-| `/gaming auto off` | Disable auto-off. |
+| Command | Effect |
+| --- | --- |
+| `/gaming on` | Gaming mode ON. New turns for the local model are blocked immediately; the model is unloaded once the running work finishes (the wait has no deadline; turns are never interrupted). |
+| `/gaming off` | Gaming mode OFF. Model turns are accepted again; the model reloads on the first request. |
+| `/gaming status` | Live snapshot: mode, model statuses, memory, auto-off. |
+| `/gaming auto 23:30` | Daily auto-off at 23:30 local time. |
+| `/gaming auto off` | Disable the daily auto-off. |
 
-The same operations are available to the agent as a `gaming` tool
-(`{"command": "on"|"off"|"status"|"auto", "hour": 0-23, "minute": 0-59}`), so it
-can react to "pausa il modello, vado a giocare" without any slash command.
+The `gaming` tool exposed to the model is **read-only** — it returns the same
+snapshot as `/gaming status` and cannot change the mode.
 
 ## What happens to running work
 
-**On Hermes 1.0.0 the in-flight turns are stopped, not waited for.** `/gaming on`
-sends every running local-model turn (all chats, v0.4.0) the same hard
-interrupt the Stop button sends: each agent stops after its current tool call,
-the conversation keeps everything up to that point (nothing is lost — state
-lives on disk), and the turns are marked paused. The command replies with:
+Nothing. `/gaming on` never interrupts a running turn and never touches
+another session:
 
-> ⏹ In-flight work was stopped — paused, context preserved. It resumes when you
-> send a message in this chat.
+- New model turns are vetoed by the `pre_llm_call` hook (message below) from
+  the moment `on` is acknowledged.
+- The unload waits for the runtime's own busy flag (Strata `/status`, the
+  router's `/slots`) to go idle — with no deadline, because unloading under
+  running work would just be undone by its next model call — so a turn
+  already in flight finishes before the model leaves VRAM. A request that
+  arrives after the unload reloads the model once (self-healing); the
+  status note reports the outcome (waiting with elapsed time, VRAM delta,
+  or why the unload did not stick).
+- No agent is stopped, no session is paused, no message is injected into any
+  chat.
 
-Send any message in that chat and the session continues from where it was
-interrupted. **On `/gaming off`, the plugin auto-resumes the paused work
-(v0.3.1):** it injects a short continue message into each paused session, so
-the work picks up without you pinging every chat. A chat you already resumed
-by hand is skipped, and without
-`plugins.entries.gaming-mode.allow_gateway_injection: true` the auto-resume
-degrades to the manual behaviour — the `off` reply lists the paused chats
-instead. `status` shows a line for every paused chat.
+A vetoed turn receives:
 
-The stop is deliberately scoped:
+> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn
+> was not processed. VRAM is free for gaming. When you are done, send
+> `/gaming off`: open sessions continue on their next message and the model
+> reloads on the first request.
 
-- **Only local-model turns** are interrupted — cloud-model turns (no VRAM at
-  stake) are left alone. Since v0.4.0 the stop covers *every* chat running on
-  the local model, not just the caller's: all of them are recorded as paused
-  and auto-resume on `/gaming off`. A starting (pending) turn is not
-  interrupted; if a local-model turn is still running when the unload runs,
-  the unload waits for it to finish (bounded by a timeout).
-- **Agent-side tool calls** (`gaming on` invoked by the LLM) use the same path
-  when the dispatch carries the caller's session id — the caller's own
-  local-model turn, and the other chats on the local model (v0.4.0), are
-  stopped, which is the expected outcome of the agent deciding to free VRAM
-  mid-task.
-- **Older Hermes** (without the in-process agent-interrupt API) degrades to the
-  previous behaviour: the turn ends on its own at the next step, the `pre_llm_call`
-  veto blocks the following model call with the pause message below, and the
-  unload waits for the busy probe.
-
-On older Hermes — or whenever a turn could not be interrupted — work pauses at
-the **turn boundary**: a multi-step agent loop finishes its current step and is
-stopped at the next model call with a clear message:
-
-> ⚡ **Gaming mode is active** — the local model is not loaded, so this turn was not
-> processed. In-flight work was paused and VRAM is being freed. When you are done
-> gaming, send `/gaming off` to resume.
-
-Nothing is lost: conversation state lives on disk, and after `/gaming off` every
-open session picks up on its next message. The model is reloaded automatically
-on the first request (Strata's lazy reload, or the router supervisor's lazy
-path — same lazy path as the tray's auto-off).
+On `/gaming off` the mode simply unblocks: conversation state lives on disk,
+so open sessions continue where they left off on their next message, and the
+model reloads lazily on the first request.
 
 ## How it works
 
-- A `pre_llm_call` hook vetoes calls that target the local runtime (Strata
-  engine or llama.cpp router) while gaming mode is ON. Calls for other models
-  (e.g. a cloud provider) pass through untouched.
-- **In-flight turn stop (Hermes 1.0.0).** `/gaming on` (and the `gaming` tool)
-  find the caller's running agent in the in-process gateway's session map
-  (by session key, and by session id as a fallback — the key format is an
-  internal detail) and, when its model is one of the local runtime's models,
-  request the same hard interrupt the Stop button uses. Since v0.4.0 the same
-  stop is then repeated for **every other running local-model turn in all
-  chats** (cloud turns are never touched); each stopped session is recorded
-  so `off` auto-resumes it. The agent loop then stops after its current tool
-  call, marks the turn interrupted (the context is kept, exactly like a Stop
-  press), and the unload proceeds. The command is registered with
-  `busy_policy="dispatch"` so it runs while a turn is in flight (gateways
-  without that option still load it; the command then simply queues until the
-  turn ends, as before).
-- **Auto-resume (v0.3.1).** Every chat whose local-model turn `on` stopped is
-  recorded in persistent state (multi-session; the pre-0.3.1 single-key state
-  migrates automatically). On `off`, the plugin injects a short continue user
-  message into each still-paused session — the same `ctx.inject_message` path,
-  so it requires
-  `plugins.entries.gaming-mode.allow_gateway_injection: true`. A session that
-  already has a turn running is skipped; a rejected injection only degrades to
-  the manual-resume listing. Never fatal.
-- Unloading uses each runtime's own HTTP API — Strata's `POST /unload` (with a
-  60 s grace: the engine waits out a running request instead of refusing, then
-  reloads on the next message) or the router's `POST /models/unload` (the same
-  mechanism Hermes' local-runtime supervisor uses) — each with a busy probe
-  (`/status` for Strata; `/slots` + `/metrics` with `autoload=false` for the
-  router, so reads never re-load the model).
-- The daily auto-off runs on an in-process timer (no systemd/cron needed). The
-  schedule is stored in plugin state as minutes-of-day (`HH:MM`), so a bare hour
-  like `5` and `5:30` both work. The deadline (first occurrence after the mode
-  was turned ON) is re-derived on every timer tick, so changing the schedule —
-  or turning the mode ON again — while the timer waits is picked up within one
-  tick instead of sleeping toward the previous deadline.
-- State (`active`, model list, `unloaded`, auto-off schedule) is stored in the
-  plugin's persistent state (`ctx.state`), so a gateway restart re-arms
-  everything: if gaming mode was ON, the model is unloaded again at startup.
-- **Boot catch-up:** if gaming mode was ON and the auto-off that followed the
-  `on` has already elapsed (e.g. the PC was off through it), it fires on the
-  first gateway start instead of waiting another whole day.
-- **Auto-off (no chat notification, v0.4.0):** when the auto-off fires (timer
-  tick *or* boot catch-up) the mode simply flips and the model unloads. It
-  no longer injects a status command into the chat that sent `/gaming on`
-  (removed in v0.4.0: on current gateways that slash dispatch starts a full
-  LLM turn that most surfaces do not display). The off is visible in
-  `/gaming status` (note + model state), and the paused work auto-resumes
-  exactly as on a manual `off`.
+- **State lives in the plugin's file-backed state** (`PluginState`), shared by
+  the gateway plugin, the dashboard backend and the desktop app, so every
+  surface sees the same mode.
+- **`on`**: record the staged model list, flip the mode on, then unload in a
+  background thread: poll the runtime until its busy flag is idle (no
+  deadline — the wait is surfaced in the status note), unload each model,
+  verify the VRAM actually freed and report the outcome on the status line:
+  confirmed with the VRAM delta, or why not (reloaded by a new request /
+  failed). Every step is logged.
+- **`pre_llm_call` veto**: while the mode is on, calls aimed at the local
+  runtime's models are blocked with the pause message; cloud-model calls pass
+  through untouched.
+- **`off`**: flip the mode off. The model reloads on the first request —
+  native Strata / llama.cpp behaviour, nothing is injected.
+- **Daily auto-off**: `auto HH:MM` stores a deadline in plugin state; a timer
+  thread flips the mode off at the deadline, and a boot catch-up fires it if
+  the deadline elapsed while the gateway was down.
+- **Status broadcast**: every real transition fans out to connected Desktop
+  clients, so the chip and the settings page stay live.
+- **Multi-platform runtime detection**: Strata AppImage instances and Strata
+  terminal instances (`runtime/*.ready.json`, `launch/*.json` fallback) are
+  detected first; the llama.cpp router (`server.json`) is the fallback.
+  `HERMES_GAMING_STRATA_DIR` / `HERMES_GAMING_STRATA_STATE_DIR` override the
+  detection roots (tests use them).
 
 ## Dashboard badge (web UI)
 
@@ -175,7 +124,7 @@ it** (installed plugins ship opt-in).
   Mode: open settings*.
 - **Settings page** — toggle, daily auto-off time, the chip's click behaviour
   (single/double, see below), and the same live status the chat command
-  shows: active since, loaded models, paused chats, memory counters. It polls
+  shows: active since, loaded models, memory counters. It polls
   `GET /api/plugins/gaming-mode/status` every 5 s.
 - **Chip click behaviour (v0.7.0)** — *Single click toggles* (default) or
   *Double click toggles*, chosen on the settings page. Stored server-side in
@@ -199,85 +148,32 @@ it** (installed plugins ship opt-in).
 
 ## Verification status
 
-What the 117 unit tests cover, what has been checked live, and what is not
-verified yet. Last full test run: 2026-12-14 (117 tests,
-`python3 -m unittest discover -s tests`).
+What the 93 unit tests cover, what has been checked live, and what is not
+verified yet. Last full test run: 2026-12-16 (93 tests, all green).
 
-### Verified live
-
-- **Counters (v0.1.8):** every RAM probe and both amdgpu `/sys/class/drm`
-  layouts are unit-tested; the AMD GPU + system RAM combination was verified
-  live on an RX 9070 (Linux 7.x).
-- **Dashboard badge (v0.2.0):** payload unit-tested; route and hover tooltip
-  verified live against the running dashboard (Linux, AMD GPU path).
-- **Auto-resume (v0.3.1):** unit-tested (paused-session state, legacy
-  single-key migration, resume/skip/denied paths); live-verified on
-  2026-12-12 (Hermes 1.0.0): on mid-turn in one chat, off from another,
-  paused work resumed; auto-off fired and resumed the paused session.
-- **In-flight turn stop (v0.3.0, fixed v0.3.2):** unit-tested against the
-  refactored 1.0.0 runner shape (the `_running_agents` attribute is a
-  dict-like non-dict view; the stop resolves through
-  `_running_agent_items()`); live-verified on 2026-12-12 (Hermes 1.0.0):
-  on mid-turn stops the turn, clean unload, off auto-resumes.
-- **Strata read paths (v0.5.0):** live-verified on 2026-12-13 (Strata 0.2.30,
-  engine 0.1.79 HIP, RX 9070): detection, model listing, busy probe, health.
-
-### Not verified yet
-
-- **Desktop app surface (v0.6.0):** the state broadcast is unit-tested (on/off
-  sources, quiet internal flips, broadcast failure non-fatal), but the chip,
-  the settings page and the toasts still need a live re-verification on the
-  desktop app after the 2026-12-13 rendering fix — a desktop-app restart or
-  rescan is required.
-- **Chip toggle (v0.7.0, lone-click adjusted v0.7.1):** the `chip_click`
-  setting is unit-tested (default, normalisation, corrupt-state fallback,
-  JSON payload) and the settings route accepts it; the chip wiring itself
-  (single/double-click detection, the busy state, the error toast, the
-  page's two buttons, and since v0.7.1 the lone-click-does-nothing rule)
-  still needs a live re-verification on the desktop app — v0.7.0's
-  `/settings` route change required a gateway restart; v0.7.1 is JS-only,
-  so it needs a desktop-app restart or rescan, nothing else.
-- **Typing indicator on injected turns:** the auto-resume and catch-up turns
-  are plugin-injected, and injected turns currently run without the
-  platform's "typing…" indicator. That is a Hermes core bug, not a plugin
-  one; the one-line core fix is open upstream
-  ([NousResearch/hermes-agent#169168](https://github.com/NousResearch/hermes-agent/pull/169168)).
-  Until it is merged and deployed, resumed turns will not show a typing
-  indicator in chat.
-- **Stop-all-local E2E (v0.4.0):** unit-tested (local/cloud/pending/None
-  filtering, detached-key exclusion by session id, interrupt-failure
-  non-fatal, refactored runner shape, full on→off auto-resume cycle); the
-  live E2E — on with several chats running on the local model, off, all of
-  them resumed — is still to be verified.
-- **Strata full cycle (v0.5.0):** the complete on→unload→off cycle against
-  the live engine is still to be verified (the session's own model cannot be
-  unloaded while the agent itself runs on it). The detection,
-  newest-instance-wins and stale-key rejection, busy drain, veto cycle and
-  router-fallback paths are covered by unit tests against a stub Strata
-  engine (real HTTP, in-process).
-- **llama.cpp router fallback:** the router path — the Hermes-managed local
-  runtime, reached only when no Strata engine is running — is covered by
-  unit tests against a stub router (detection, fallback ordering, model
-  listing, busy probe, unload), but has not been live-verified against a
-  running router since the v0.5.0 Strata rework.
-- **GPU/RAM counters on other platforms:** the `nvidia-smi` path, the macOS
-  path and the Windows path are not verified live.
-- **Boot catch-up after a full power-off:** the start-up injection path was
-  observed live on 2026-12-13 (plugin injections admitted at gateway start),
-  but the full scenario — the auto-off deadline elapsed while the PC was
-  off, the mode flipped and the model unloaded at the first start — is not
-  verified end-to-end.
-- **i18n review (v0.3.1 keys):** the 8 keys added in v0.3.1 are exercised in
-  every catalog with zero runtime fallbacks and are mechanically checked
-  (key coverage + per-key placeholder match); their string-by-string
-  linguistic review is still pending. The 16 catalogs from 2026-12 were
-  reviewed (19 corrections across ar/ga/hu/ja/zh-hant).
+- **Core behaviour**: on/off/status/auto, the `pre_llm_call` veto, busy-drain
+  then unload with no force-unload deadline, differentiated outcome notes
+  (waiting / confirmed with VRAM delta / unconfirmed / failed / runtime
+  gone), unload verification, daily auto-off + boot catch-up, state
+  broadcast — unit-tested with a fake state and stub HTTP runtimes.
+- **Read-only tool**: the model-callable tool refuses on/off/auto and serves
+  status only (catalog review, 2026-12) — unit-tested.
+- **Strata terminal discovery**: ready-file detection, newest-wins,
+  dead-instance fallback, runconfig fallback — unit-tested with hermetic
+  state dirs (never the real terminal).
+- **Live**: Strata terminal instance detected and probed on this machine;
+  a full on→off cycle against a live Strata instance is still to be
+  re-verified after the review fixes. The new unload reporting (wait note
+  with elapsed time, VRAM delta, lifecycle logs) awaits a live re-test with
+  a long-running task (user test, 2026-12-16).
 
 ## Disclosures
 
 - **Local reads only.** The plugin reads the local runtime's own endpoint
   files — Strata's engine instances (`~/.strata/data/native-instances/*.json`)
-  or Hermes' managed llama.cpp endpoint file (`runtimes/llamacpp/server.json`)
+  or, for the terminal build, its runtime state
+  (`~/.local/state/strata/runtime/*.ready.json`, `launch/*.json`), or Hermes'
+  managed llama.cpp endpoint file (`runtimes/llamacpp/server.json`)
   — including their local API keys, which are used only to authenticate with
   that same loopback runtime, and calls only that runtime (Strata: `/health`,
   `/status`, `/v1/models`, `POST /unload`; router: `/models`, `/slots`,
@@ -292,23 +188,19 @@ verified yet. Last full test run: 2026-12-14 (117 tests,
 - **Turn vetoes.** While gaming mode is ON, the `pre_llm_call` hook blocks new
   turns for the local model (the plugin's purpose); calls for other models pass
   through untouched.
-- **Auto-resume injection** (`off`, auto-off, boot catch-up) injects a
-  continue user message into each paused chat through the gateway's
-  `inject_message` — no model load, no LLM turn. It requires
-  `plugins.entries.gaming-mode.allow_gateway_injection: true` in
-  `~/.hermes/config.yaml`; without it the off still fires and the `off` reply
-  lists the paused chats instead. (The v0.1.4 auto-off status notification —
-  a `/gaming status` slash dispatch — was removed in v0.4.0; see "How it
-  works".)
+- **No injection, no interrupts.** The plugin never injects messages into a
+  chat and never stops a running turn (catalog review, 2026-12): `off` and
+  auto-off simply unblock, and chats continue on their next message. The
+  model-callable tool is read-only (status).
 
 ## Requirements
 
 - Hermes Agent ≥ 0.23 with a local model runtime: a running **Strata** engine
   (instance files under `~/.strata/data/native-instances/`) or the `llamacpp`
   local runtime (a `server.json` under your profile's `runtimes/llamacpp/`).
-  Strata is detected first; the router is the fallback. The in-flight turn stop
-  needs Hermes 1.0.0 (in-process agent-interrupt API); on older versions the
-  plugin falls back to pausing at the turn boundary (see above).
+  Strata is detected first; the router is the fallback. No Hermes turn-control
+  API is required: the plugin only blocks new turns and waits for the runtime's
+  own busy flag (see above).
 - Multi-GPU and Windows are supported via the same runtime APIs; memory
   counters in `status` probe best-effort: GPU via `nvidia-smi`
   (Linux/Windows) or `rocm-smi` / `/sys/class/drm` (AMD, Linux), system RAM

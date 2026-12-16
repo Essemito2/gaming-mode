@@ -35,77 +35,36 @@ from pathlib import Path
 log = logging.getLogger("gaming_mode")
 
 _M = {
-    # pre_llm_call block message (what any session sees while gaming mode is ON)
     "block": (
-        "\u26a1 **Gaming mode is active** \u2014 the local model is not loaded, so this "
-        "turn was not processed. In-flight work was paused and VRAM is being freed. "
-        "When you are done gaming, send `/gaming off` to resume: open sessions continue "
-        "where they left off and the model reloads on the first request."
+        "\u26a1 **Gaming mode is active** \u2014 the local model is not loaded, so this turn was not processed. VRAM is free for gaming. When you are done, send `/gaming off`: open sessions continue on their next message and the model reloads on the first request."
     ),
     "on_ok": (
-        "Gaming mode ON \u2014 new model turns are blocked. {models} will be unloaded as "
-        "soon as in-flight work finishes; check `/gaming status` for confirmation."
+        "Gaming mode ON \u2014 new model turns are blocked. Running work is never interrupted: {models} will be unloaded as soon as it finishes; check `/gaming status` for confirmation."
     ),
     "on_ok_already_unloaded": (
         "Gaming mode ON \u2014 new model turns are blocked. The model was already "
         "unloaded ({models}); no VRAM to free."
     ),
     "on_no_runtime": (
-        "No local model runtime found (no Strata engine or llama.cpp server) "
-        "\u2014 there is nothing to "
-        "pause. Enable a local runtime first."
+        "No local-model runtime found (no Strata engine or llama.cpp server running) \u2014 there is nothing to unload. Enable a local runtime first."
     ),
     "on_server_error": (
         "The local model server is not reachable ({error}). Gaming mode was not activated."
     ),
     "on_already": "Gaming mode is already ON (since {since}).",
-    "no_models": "the router has no staged models \u2014 nothing to pause",
+    "no_models": "no models are staged on the runtime \u2014 nothing to unload",
     "off_ok": (
-        "Gaming mode OFF \u2014 sessions can resume now. The model reloads on the first "
-        "request."
+        "Gaming mode OFF \u2014 local model turns are accepted again. The model reloads on the first request; open sessions continue on their next message."
     ),
     "off_already": "Gaming mode is already OFF.",
-    "turn_stopped": (
-        "\u23f9 In-flight work was stopped \u2014 paused, context preserved. It resumes "
-        "when you send a message in this chat."
-    ),
-    "turn_stop_failed": (
-        "\u26a0 A running work could not be stopped; the model will be unloaded "
-        "when the turn ends on its own."
-    ),
-    "on_paused_one": (
-        "Also paused in {chat} — it resumes automatically when you send "
-        "`/gaming off` (or send a message in that chat to resume it earlier)."
-    ),
-    "on_paused_many": (
-        "Also paused in {n} other chats: {chats} — they resume automatically "
-        "when you send `/gaming off`."
-    ),
-    "paused_work_line": (
-        "Paused work in {chat} \u2014 it resumes automatically when you send "
-        "`/gaming off` (or send a message in that chat to resume it earlier)."
-    ),
-    "paused_work_count": (
-        "Paused work in {n} chats: {chats} \u2014 they resume automatically when "
-        "you send `/gaming off`."
-    ),
     # v0.3.1 auto-resume: the user message injected into each paused session
     # when gaming mode turns off (read by the model, any language works)
     "resume_prompt": (
         "Gaming mode is off. Resume the paused task from the last unfinished "
         "step — do not redo work you already completed."
     ),
-    "off_resumed": (
-        "Paused work now resumes automatically in {n} chat(s): {chats}."
-    ),
-    "off_resumed_manual": (
-        "Already resumed by hand (a turn was running) \u2014 no action needed: "
-        "{chats}."
-    ),
-    "off_resume_denied": (
-        "Auto-resume was not possible for: {chats} \u2014 send a message in those "
-        "chats to resume the work. To enable auto-resume, set "
-        "plugins.entries.gaming-mode.allow_gateway_injection: true."
+    "tool_read_only": (
+        "The gaming tool is read-only: use `/gaming on` or `/gaming off` (slash command, dashboard or desktop app) to change the mode."
     ),
     "auto_set": "Auto-off set: gaming mode turns itself off every day at {time} (local time).",
     "auto_disabled": "Auto-off disabled.",
@@ -116,6 +75,17 @@ _M = {
     "cmd_help": "Usage: /gaming on | off | status | auto [HH[:MM]] | auto off",
     "cmd_bad": "Unrecognized command. {help}",
     "recovered": "Gaming mode was ON when the gateway (re)started; the model is being unloaded to free VRAM.",
+    # v0.8.0: differentiated unload reporting (wait-then-unload + VRAM delta)
+    "unload_waiting": (
+        "Waiting for the running work to finish before unloading ({elapsed} elapsed)..."
+    ),
+    "unload_confirmed": "Model unloaded at {time} \u2014 VRAM freed: {freed}.",
+    "unload_unconfirmed": (
+        "Unload sent at {time}, but the model is still resident after {seconds}s "
+        "\u2014 a new request probably reloaded it."
+    ),
+    "unload_failed": "Unload failed: {errors}.",
+    "unload_runtime_gone": "The runtime is no longer running; nothing to unload.",
 }
 
 # ---------------- catalog loading ----------------

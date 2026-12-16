@@ -1,17 +1,8 @@
 {
-  "block": "⚡ **Gaming-modus is aktief** — die plaaslike model is nie gelaai nie, so hierdie toer is nie verwerk nie. Aanhangende werk is gepouseer en VRAM word vrygestel. Wanneer jy klaar is om te speel, stuur `/gaming off` om aan te gaan: oop sessies gaan voort waar hulle staan en die model laai op die eerste versoek opnuut.",
-  "on_ok": "Gaming-modus AAN — nuwe modeltoere word geblokkeer. {models} word ontlai soos die aanhangende werk klaar is; kyk na `/gaming status` vir bevestiging.",
   "on_ok_already_unloaded": "Gaming-modus AAN — nuwe modeltoere word geblokkeer. Die model was reeds ontlai ({models}); geen VRAM om vry te stel nie.",
-  "on_no_runtime": "Geen plaaslike model-runtime gevind nie (geen Strata-enjin of llama.cpp-bediener nie) — daar is niks om te pauseer nie. Aktiveer eers 'n plaaslike runtime.",
   "on_server_error": "Die plaaslike modelbediener is nie bereikbaar nie ({error}). Gaming-modus is nie aktiveer nie.",
   "on_already": "Gaming-modus is reeds AAN (sedert {since}).",
-  "no_models": "die router het geen opgestapelde modelle nie — niks om te pauseer nie",
-  "off_ok": "Gaming-modus AF — sessies kan nou aanhou. Die model laai op die eerste versoek opnuut.",
   "off_already": "Gaming-modus is reeds AF.",
-  "turn_stopped": "⏹ Die lopende werk is gestaak — gepouseer, konteks behou. Dit hervat wanneer jy 'n boodskap in hierdie klets stuur.",
-  "turn_stop_failed": "⚠ 'n Lopende werk kon nie gestaak word nie; die model sal uit die geheue gelaai word wanneer die beurt van self eindig.",
-  "on_paused_one": "Ook gepauseer in {chat} — dit begin outomaties weer wanneer jy `/gaming off` stuur (of stuur 'n boodskap in daardie chat om dit vinniger te hervat).",
-  "on_paused_many": "Ook gepauseer in {n} ander chats: {chats} — hulle begin outomaties weer wanneer jy `/gaming off` stuur.",
   "auto_set": "Outo-aan-af ingestel: gaming-modus skakel homself elke dag om {time} (plaaslike tyd) af.",
   "auto_disabled": "Outo-aan-af gedeaktiveer.",
   "auto_status": "Outo-aan-af: {value}.",
@@ -20,10 +11,5 @@
   "status_header": "Gaming-modus-status",
   "cmd_help": "GEBRUIK: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Onherkende opdrag. {help}",
-  "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel.",
-  "paused_work_line": "Werk in stalling in {chat} — dit sal outomaties hervat wanneer jy `/gaming off` stuur (of stuur 'n boodskap in daardie chat om dit vroeër te hervat).",
-  "paused_work_count": "Werk in stalling in {n} chats: {chats} — dit sal outomaties hervat wanneer jy `/gaming off` stuur.",
-  "off_resumed": "Die werk wat opgeskort was, herhaal nou outomaties in {n} chat(s): {chats}.",
-  "off_resumed_manual": "Reeds handmatig herhaal (die draai het reeds geloop) — geen aksie benodig: {chats}.",
-  "off_resume_denied": "Outomatiese hervatting was nie moontlik nie vir: {chats} — stuur 'n boodskap in daardie chats om die werk voort te sit. Om outomatiese hervatting te aktiveer, stel plugins.entries.gaming-mode.allow_gateway_injection: true."
+  "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel."
 }

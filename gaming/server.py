@@ -6,7 +6,11 @@ engine first and falls back to the Hermes-managed **llama.cpp router**.
 Strata — engine instance files ``~/.strata/data/native-instances/*.json``
 (``{host, port, api_key, model_name, ...}``; the newest mtime is the live
 instance — Strata rewrites the file and restarts the engine on every settings
-change). ``base`` = ``http://host:port``:
+change). The **terminal** build keeps no such file: it marks a live instance
+with ``~/.local/state/strata/runtime/*.ready.json`` (``{bound_host,
+bound_port, api_url, model_id, ...}``), with the ``launch/*.json`` run configs
+as the host/port fallback (``HERMES_GAMING_STRATA_STATE_DIR`` overrides that
+dir). ``base`` = ``http://host:port``:
 
     GET  /health                  liveness + load state (no auth needed)
     GET  /status                  {"busy": bool, "queued": int, ...} (Bearer key)
@@ -111,6 +115,95 @@ def _strata_candidates() -> list[dict]:
     return out
 
 
+def strata_terminal_state_dir() -> Path:
+    """Where the *terminal* Strata build keeps its runtime state. On Linux that
+    is the XDG state dir ``~/.local/state/strata``. ``HERMES_GAMING_STRATA_STATE_DIR``
+    overrides it (tests point this at a fixture directory). The AppImage build
+    instead writes engine instance files under ``~/.strata/data/native-instances``
+    (:func:`strata_instances_dir`); the terminal build keeps no such file, so
+    without this source a terminal install is invisible to the plugin."""
+    env = os.environ.get("HERMES_GAMING_STRATA_STATE_DIR")
+    if env:
+        return Path(env)
+    return Path.home() / ".local" / "state" / "strata"
+
+
+def _strata_terminal_candidates() -> list[dict]:
+    """Terminal-Strata instances as runtime infos, newest first.
+
+    The terminal build marks a live instance with ``runtime/*.ready.json``
+    (``{bound_host, bound_port, api_url, model_id, ...}``) — the analogue of the
+    AppImage engine instance file. With no ready file, the ``launch/*.json`` run
+    configs (``{host, port, model_name, ...}``) still carry the authoritative
+    host/port. ``*.choices.json`` / ``*.bak*`` siblings are not run configs and
+    are skipped. The terminal HTTP API is unauthenticated (``/health`` reports
+    ``api_key: false``), so ``key`` is "".
+    """
+    state = strata_terminal_state_dir()
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def _add(base: str, model: str, instance: str) -> None:
+        if base not in seen:
+            seen.add(base)
+            out.append({"base": base, "key": "", "pid": 0,
+                        "runtime": "strata", "model": model,
+                        "instance": instance})
+
+    def _entries(subdir: str, pattern: str):
+        try:
+            return sorted((state / subdir).glob(pattern),
+                          key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            return []
+
+    # 1) ready files — the authoritative "this instance is up" marker.
+    for p in _entries("runtime", "*.ready.json"):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        host = str(data.get("bound_host") or "").strip()
+        try:
+            port = int(data.get("bound_port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        if not host or not port:
+            # fall back to parsing api_url ("http://host:port")
+            api_url = str(data.get("api_url") or "").strip()
+            if api_url.startswith("http://"):
+                hostport = api_url[len("http://"):].partition("/")[0]
+                if ":" in hostport:
+                    host, _, pp = hostport.partition(":")
+                    try:
+                        port = int(pp)
+                    except ValueError:
+                        port = 0
+                elif hostport:
+                    host, port = hostport, 80
+        if not host or not port:
+            continue
+        _add(f"http://{host}:{port}", str(data.get("model_id") or ""), p.name)
+
+    # 2) run configs — host/port/model even before a ready file lands.
+    for p in _entries("launch", "*.json"):
+        if p.name.endswith(".choices.json") or ".bak" in p.name:
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        host = str(data.get("host") or "").strip()
+        try:
+            port = int(data.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not host or not port:
+            continue
+        _add(f"http://{host}:{port}", str(data.get("model_name") or ""), p.name)
+    return out
+
+
 def _strata_probe(c: dict) -> bool:
     """True if the engine at ``c`` is up and its api_key is accepted.
 
@@ -135,8 +228,12 @@ def _strata_probe(c: dict) -> bool:
 
 
 def strata_info() -> dict | None:
-    """Detect a running Strata engine, or None."""
-    for c in _strata_candidates():
+    """Detect a running Strata engine, or None.
+
+    Both Strata builds are probed: the AppImage engine instance files and the
+    terminal build's runtime state dir; the first live candidate wins.
+    """
+    for c in _strata_candidates() + _strata_terminal_candidates():
         if _strata_probe(c):
             return c
     return None
