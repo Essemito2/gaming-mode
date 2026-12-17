@@ -149,7 +149,7 @@ it** (installed plugins ship opt-in).
 ## Verification status
 
 What the 99 unit tests cover, what has been checked live, and what is not
-verified yet. Last full test run: 2026-12-17 (99 tests, all green).
+verified yet. Last full test run: 2026-12-18 (99 tests, all green).
 
 - **Core behaviour**: on/off/status/auto, the `pre_llm_call` veto, busy-drain
   then unload with no force-unload deadline, differentiated outcome notes
@@ -168,12 +168,11 @@ verified yet. Last full test run: 2026-12-17 (99 tests, all green).
   dead-instance fallback, runconfig fallback — unit-tested with hermetic
   state dirs (never the real terminal).
 - **Live**: Strata terminal instance detected and probed on this machine;
-  a full on→off cycle against a live Strata instance is still to be
-  re-verified after the review fixes. The new unload reporting (wait note
-  with elapsed time, VRAM delta, lifecycle logs) awaits a live re-test with
-  a long-running task (user test, 2026-12-16). The 2026-12-17 field fixes
-  (image-model unload, honest on-toast, multi-line status) await a live
-  on→off cycle too.
+  a full on→off cycle against a live Strata instance passed a user-run
+  live test (reported 2026-12-18), covering the wait-then-unload path
+  (wait note with elapsed time, VRAM delta, lifecycle logs) and the
+  2026-12-17 field fixes (image-model unload skipped, honest on-toast,
+  multi-line status).
 
 ## Disclosures
 
