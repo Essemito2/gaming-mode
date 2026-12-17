@@ -11,5 +11,17 @@
   "status_header": "Estado del modo gaming",
   "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Comando no reconocido. {help}",
-  "recovered": "El modo gaming estaba ON cuando el gateway se (re)inició; el modelo se está descargando para liberar VRAM."
+  "recovered": "El modo gaming estaba ON cuando el gateway se (re)inició; el modelo se está descargando para liberar VRAM.",
+  "block": "⚡ **El modo gaming está activo** — el modelo local no está cargado, por lo que este turno no se procesó. La VRAM está libre para jugar. Cuando termines, envía `/gaming off`: las sesiones abiertas continúan en su próximo mensaje y el modelo se recarga en la primera solicitud.",
+  "on_ok": "Modo gaming ON — los nuevos turnos del modelo están bloqueados. El trabajo en curso nunca se interrumpe: {models} se descargará en cuanto termine; comprueba `/gaming status` para confirmar.",
+  "on_no_runtime": "No se encontró ningún runtime de modelo local (no hay ningún motor Strata ni servidor llama.cpp en ejecución) — no hay nada que descargar. Habilita primero un runtime local.",
+  "no_models": "no hay modelos preparados en el runtime — nada que descargar",
+  "off_ok": "Modo gaming OFF — los turnos del modelo local vuelven a aceptarse. El modelo se recarga en la primera solicitud; las sesiones abiertas continúan en su próximo mensaje.",
+  "resume_prompt": "El modo gaming está desactivado. Reanuda la tarea en pausa desde el último paso sin terminar — no repitas un trabajo que ya completaste.",
+  "tool_read_only": "La herramienta gaming es de solo lectura: cambia el modo con `/gaming on` o `/gaming off` (comando slash, panel de control o aplicación de escritorio).",
+  "unload_waiting": "Esperando a que termine el trabajo en curso antes de descargar ({elapsed} transcurrido)...",
+  "unload_confirmed": "Modelo descargado a las {time} — VRAM liberada: {freed}.",
+  "unload_unconfirmed": "Descarga enviada a las {time}, pero el modelo sigue cargado después de {seconds}s — probablemente una nueva solicitud lo recargó.",
+  "unload_failed": "Error al descargar: {errors}.",
+  "unload_runtime_gone": "El runtime ya no se está ejecutando; no hay nada que descargar."
 }

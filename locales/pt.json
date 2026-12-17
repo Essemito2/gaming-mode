@@ -11,5 +11,17 @@
   "status_header": "Status do modo gaming",
   "cmd_help": "Uso: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Comando não reconhecido. {help}",
-  "recovered": "O modo gaming estava ON quando o gateway (re)iniciou; o modelo está sendo descarregado para liberar VRAM."
+  "recovered": "O modo gaming estava ON quando o gateway (re)iniciou; o modelo está sendo descarregado para liberar VRAM.",
+  "block": "⚡ **O modo gaming está ativo** — o modelo local não está carregado, então este turno não foi processado. A VRAM está livre para jogar. Quando terminar, envie `/gaming off`: as sessões abertas continuam na próxima mensagem e o modelo recarrega no primeiro pedido.",
+  "on_ok": "Modo gaming ON — os novos turnos do modelo estão bloqueados. O trabalho em execução nunca é interrompido: {models} será descarregado assim que terminar; verifique `/gaming status` para confirmação.",
+  "on_no_runtime": "Nenhum runtime de modelo local encontrado (nenhum motor Strata ou servidor llama.cpp em execução) — não há nada para descarregar. Ative primeiro um runtime local.",
+  "no_models": "nenhum modelo está preparado no runtime — nada para descarregar",
+  "off_ok": "Modo gaming OFF — os turnos do modelo local são novamente aceites. O modelo recarrega no primeiro pedido; as sessões abertas continuam na próxima mensagem.",
+  "resume_prompt": "O modo gaming está desativado. Retome a tarefa em pausa do último passo inconcluído — não repita um trabalho que já concluiu.",
+  "tool_read_only": "A ferramenta gaming é somente leitura: mude o modo com `/gaming on` ou `/gaming off` (comando slash, painel de controle ou aplicativo desktop).",
+  "unload_waiting": "Aguardando o trabalho em execução terminar antes de descarregar ({elapsed} decorrido)...",
+  "unload_confirmed": "Modelo descarregado às {time} — VRAM liberada: {freed}.",
+  "unload_unconfirmed": "Descarga enviada às {time}, mas o modelo ainda está carregado após {seconds}s — um novo pedido provavelmente o recarregou.",
+  "unload_failed": "Falha ao descarregar: {errors}.",
+  "unload_runtime_gone": "O runtime não está mais em execução; não há nada para descarregar."
 }

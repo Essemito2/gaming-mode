@@ -11,5 +11,17 @@
   "status_header": "Gaming-modus-status",
   "cmd_help": "GEBRUIK: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Onherkende opdrag. {help}",
-  "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel."
+  "recovered": "Gaming-modus was AAN toe die gateway (her)gestart is; die model word ontlai om VRAM vry te stel.",
+  "block": "⚡ **Die Gaming-modus is aktief** — die plaaslike model is nie gelaai nie, dus is hierdie beurt nie verwerk nie. Die VRAM is vry vir speel. Wanneer jy klaar is, stuur `/gaming off`: oop sessies gaan voort met hul volgende boodskap en die model laai weer by die eerste versoek.",
+  "on_ok": "Gaming-modus AAN — nuwe modeltoere word geblokkeer. Lopende werk word nooit onderbreek nie: {models} sal ontlai word sodra dit klaar is; kontroleer `/gaming status` vir bevestiging.",
+  "on_no_runtime": "Geen plaaslike model-runtime gevind nie (geen Strata-enjin of llama.cpp-bediener loop nie) — daar is niks om te ontlai nie. Skakel eers 'n plaaslike runtime.",
+  "no_models": "daar is geen models op die runtime gestasioneer nie — niks om te ontlai nie",
+  "off_ok": "Gaming-modus AF — plaaslike modelbeurte word weer aanvaar. Die model laai weer by die eerste versoek; oop sessies gaan voort met hul volgende boodskap.",
+  "resume_prompt": "Die Gaming-modus is af. Gaan die gestaakte taak vanaf die laaste onvoltooide stap voort — herhaal nie werk wat jy reeds voltooi het nie.",
+  "tool_read_only": "Die gaming-gereedskap is lees-only: verander die modus met `/gaming on` of `/gaming off` (slash-opdrag, dashboard of desktop-toep).",
+  "unload_waiting": "Wag tot die lopende werk klaar is voordat dit ontlai word ({elapsed} verloop)...",
+  "unload_confirmed": "Model ontlai om {time} — VRAM vrygestel: {freed}.",
+  "unload_unconfirmed": "Ontlaai gestuur om {time}, maar die model is steeds gelaai na {seconds}s — 'n nuwe versoek het dit waarskynlik weer gelaai.",
+  "unload_failed": "Ontlaai het misluk: {errors}.",
+  "unload_runtime_gone": "Die runtime loop nie meer nie; daar is niks om te ontlai nie."
 }

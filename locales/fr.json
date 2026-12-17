@@ -11,5 +11,17 @@
   "status_header": "Statut du mode gaming",
   "cmd_help": "Utilisation : /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Commande non reconnue. {help}",
-  "recovered": "Le mode gaming était ON au (re)démarrage du gateway ; le modèle est en cours de déchargement pour libérer la VRAM."
+  "recovered": "Le mode gaming était ON au (re)démarrage du gateway ; le modèle est en cours de déchargement pour libérer la VRAM.",
+  "block": "⚡ **Le mode gaming est actif** — le modèle local n'est pas chargé, ce tour n'a donc pas été traité. La VRAM est libre pour jouer. Quand vous avez fini, envoyez `/gaming off` : les sessions ouvertes continuent à leur prochain message et le modèle se recharge à la première requête.",
+  "on_ok": "Mode gaming ON — les nouveaux tours du modèle sont bloqués. Le travail en cours n'est jamais interrompu : {models} sera déchargé dès qu'il aura terminé ; vérifiez avec `/gaming status` pour confirmation.",
+  "on_no_runtime": "Aucun runtime de modèle local trouvé (aucun moteur Strata ni serveur llama.cpp en cours d'exécution) — rien à décharger. Activez d'abord un runtime local.",
+  "no_models": "aucun modèle n'est préparé sur le runtime — rien à décharger",
+  "off_ok": "Mode gaming OFF — les tours du modèle local sont à nouveau acceptés. Le modèle se recharge à la première requête ; les sessions ouvertes continuent à leur prochain message.",
+  "resume_prompt": "Le mode gaming est désactivé. Reprenez la tâche en pause depuis le dernier step inachevé — ne refaites pas un travail déjà terminé.",
+  "tool_read_only": "L'outil gaming est en lecture seule : changez le mode avec `/gaming on` ou `/gaming off` (commande slash, tableau de bord ou application bureau).",
+  "unload_waiting": "En attente de la fin du travail en cours avant le déchargement ({elapsed} écoulées)...",
+  "unload_confirmed": "Modèle déchargé à {time} — VRAM libérée : {freed}.",
+  "unload_unconfirmed": "Déchargement envoyé à {time}, mais le modèle est toujours chargé après {seconds}s — une nouvelle requête l'a probablement rechargé.",
+  "unload_failed": "Échec du déchargement : {errors}.",
+  "unload_runtime_gone": "Le runtime n'est plus en cours d'exécution ; rien à décharger."
 }

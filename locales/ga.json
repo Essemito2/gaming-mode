@@ -11,5 +11,17 @@
   "status_header": "Stádas an mhóid chluiche",
   "cmd_help": "Úsáid: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Ní aithnítear an t-ordú. {help}",
-  "recovered": "Ba AR é an mód chluiche nuair a d'aththosaigh an gateway; á díchur an t-samhail chun VRAM a scaoileadh."
+  "recovered": "Ba AR é an mód chluiche nuair a d'aththosaigh an gateway; á díchur an t-samhail chun VRAM a scaoileadh.",
+  "block": "⚡ **Tá an mód chluiche gníomhach** — níl an t-samhail áitiúil lódáilte, mar sin níor phróiseáladh an cas seo. Tá an VRAM saor chun cluichí a imirt. Nuair a bheidh tú críochnaithe, seol `/gaming off`: leanfaidh seisiúin oscailte ar aghaidh lena gcéad teachtaireacht eile agus lódóidh an tsamhail ar a chéad iarratas.",
+  "on_ok": "Mód chluiche AR — blocálfar casanna nua na samhla. Ní chuirtear isteach ar obair atá ar siúl go deo: díchuirfear {models} luaithe agus a bheidh sé críochnaithe; sheiceáil `/gaming status` le deimhniú a fháil.",
+  "on_no_runtime": "Níor aimsíodh runtime samhla áitiúil (níl aon innille Strata ná freastalaí llama.cpp ar siúl) — níl aon rud le díchur. Cumasaigh runtime áitiúil ar dtús.",
+  "no_models": "níl aon tsamhail réidh ar an runtime — níl aon rud le díchur",
+  "off_ok": "Mód chluiche AS — glactar le casanna na samhla áitiúil arís. Lódálfaidh an tsamhail ar a chéad iarratas; leanann seisiúin oscailte ar aghaidh lena gcéad teachtaireacht eile.",
+  "resume_prompt": "Tá an mód chluiche as. Lean an obair ar sos ón gcéim neamhchríochnaithe dheireanach — ná déan arís obair atá curtha i gcríochnú cheana agat.",
+  "tool_read_only": "Tá an uirlis chluiche inléite-amháin: athraigh an mód le `/gaming on` nó `/gaming off` (ordú slash, bord tionscnaimh nó aip deasc).",
+  "unload_waiting": "Ag fanacht go gcríochnóidh an obair atá ar siúl sular dhíchuirtear í ({elapsed} caite)...",
+  "unload_confirmed": "Bhí an t-samhail díchurtha ag {time} — VRAM scaoilte: {freed}.",
+  "unload_unconfirmed": "Díchur seolta ag {time}, ach tá an tsamhail fós lódáilte tar éis {seconds} soicind — b'fhéidir gur lódáil iarratas nua í arís.",
+  "unload_failed": "Theip ar an díchur: {errors}.",
+  "unload_runtime_gone": "Níl an runtime ar siúl a thuilleadh; níl aon rud le díchur."
 }

@@ -11,5 +11,17 @@
   "status_header": "Gaming-Modus-Status",
   "cmd_help": "Verwendung: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Unbekannter Befehl. {help}",
-  "recovered": "Der Gaming-Modus war AN, als das Gateway (neu)gestartet wurde; das Modell wird entladen, um VRAM freizugeben."
+  "recovered": "Der Gaming-Modus war AN, als das Gateway (neu)gestartet wurde; das Modell wird entladen, um VRAM freizugeben.",
+  "block": "⚡ **Der Gaming-Modus ist aktiv** — das lokale Modell ist nicht geladen, daher wurde dieser Turn nicht verarbeitet. Der VRAM ist für Spiele frei. Wenn du fertig bist, sende `/gaming off`: offene Sessions setzen bei ihrer nächsten Nachricht fort, und das Modell lädt bei der ersten Anfrage neu.",
+  "on_ok": "Gaming-Modus AN — neue Modell-Turns werden blockiert. Laufende Arbeit wird nie unterbrochen: {models} wird entladen, sobald er fertig ist; bestätige mit `/gaming status`.",
+  "on_no_runtime": "Kein lokales Modell-Runtime gefunden (kein Strata-Engine oder llama.cpp-Server läuft) — es ist nichts zu entladen. Aktiviere zuerst ein lokales Runtime.",
+  "no_models": "auf dem Runtime sind keine Modelle vorgeladen — nichts zu entladen",
+  "off_ok": "Gaming-Modus AUS — lokale Modell-Turns werden wieder akzeptiert. Das Modell lädt bei der ersten Anfrage neu; offene Sessions setzen bei ihrer nächsten Nachricht fort.",
+  "resume_prompt": "Der Gaming-Modus ist aus. Setze die pausierte Aufgabe ab dem letzten unvollständigen Schritt fort — wiederhole keine bereits abgeschlossene Arbeit.",
+  "tool_read_only": "Das Gaming-Tool ist schreibgeschützt: Ändere den Modus mit `/gaming on` oder `/gaming off` (Slash-Befehl, Dashboard oder Desktop-App).",
+  "unload_waiting": "Warten, bis die laufende Arbeit fertig ist, bevor entladen wird ({elapsed} vergangen)...",
+  "unload_confirmed": "Modell um {time} entladen — VRAM freigegeben: {freed}.",
+  "unload_unconfirmed": "Entladen um {time} gesendet, aber das Modell ist nach {seconds}s noch geladen — eine neue Anfrage hat es wahrscheinlich neu geladen.",
+  "unload_failed": "Entladen fehlgeschlagen: {errors}.",
+  "unload_runtime_gone": "Das Runtime läuft nicht mehr; es ist nichts zu entladen."
 }

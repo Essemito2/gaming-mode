@@ -11,5 +11,17 @@
   "status_header": "Gaming mód állapota",
   "cmd_help": "Használat: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Ismeretlen parancs. {help}",
-  "recovered": "A gateway (újra)indulásakor a gaming mód BE volt; a VRAM felszabadítása érdekében a modell kibocsátása folyamatban van."
+  "recovered": "A gateway (újra)indulásakor a gaming mód BE volt; a VRAM felszabadítása érdekében a modell kibocsátása folyamatban van.",
+  "block": "⚡ **A gaming mód aktív** — a helyi modell nincs betöltve, ezért ez a kör nem került feldolgozásra. A VRAM szabadon áll a játékokra. Amikor végeztél, küldd a `/gaming off` parancsot: a nyitott munkamenetek a következő üzenetükkel folytatódnak, a modell pedig az első kérésnél töltődik be újra.",
+  "on_ok": "Gaming mód BE — az új modellkörök blokkolva. A futó munka soha nem szakad meg: {models} kibocsátva lesz, amint befejeződik; ellenőrizd a `/gaming status` parancsot a visszaigazoláshoz.",
+  "on_no_runtime": "Nem található helyi modell-runtime (nem fut Strata motor vagy llama.cpp szerver) — nincs mit kibocsátani. Először engedélyezz egy helyi runtime-ot.",
+  "no_models": "nincs előkészített modell a runtime-on — nincs mit kibocsátani",
+  "off_ok": "Gaming mód KÍNT — a helyi modellkörök újra elfogadhatók. A modell az első kérésnél töltődik be újra; a nyitott munkamenetek a következő üzenetükkel folytatódnak.",
+  "resume_prompt": "A gaming mód ki van kapcsolva. Folytasd a szüneteltetett feladatot az utolsó be nem fejezett lépéstől — ne ismételd meg a már elvégzett munkát.",
+  "tool_read_only": "A gaming eszköz csak olvasható: a `/gaming on` vagy `/gaming off` (slash-parancs, irányítópult vagy asztali alkalmazás) parancsokkal változtasd a módot.",
+  "unload_waiting": "Várakozás a futó munka befejeződésére a kibocsátás előtt ({elapsed} eltelt)...",
+  "unload_confirmed": "A modell kibocsátva: {time} — felszabadított VRAM: {freed}.",
+  "unload_unconfirmed": "Kibocsátás elküldve ekkor: {time}, de a modell {seconds} mp múlva is még be van töltve — valószínűleg egy új kérés töltötte be újra.",
+  "unload_failed": "A kibocsátás sikertelen: {errors}.",
+  "unload_runtime_gone": "A runtime már nem fut; nincs mit kibocsátani."
 }

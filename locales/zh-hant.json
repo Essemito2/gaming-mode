@@ -11,5 +11,17 @@
   "status_header": "遊戲模式狀態",
   "cmd_help": "用法：/gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "無法識別的指令。{help}",
-  "recovered": "閘道（重新）啟動時遊戲模式處於開啟狀態；正在卸載模型以釋放 VRAM。"
+  "recovered": "閘道（重新）啟動時遊戲模式處於開啟狀態；正在卸載模型以釋放 VRAM。",
+  "block": "⚡ **遊戲模式已開啟** — 本地模型未載入，因此該回合未被處理。VRAM 已騰空供遊戲使用。完成後請發送 `/gaming off`：開啟的工作階段將在其下一則訊息繼續，模型會在首次請求時重新載入。",
+  "on_ok": "遊戲模式已開啟 — 新的模型回合已被阻擋。執行中的作業絕不會被中斷：{models} 將在完成後立即卸載；查看 `/gaming status` 確認。",
+  "on_no_runtime": "找不到本地模型執行環境（沒有執行中的 Strata 引擎或 llama.cpp 伺服器）— 沒有可卸載的內容。請先啟用本地執行環境。",
+  "no_models": "執行環境上沒有預置的模型 — 沒有可卸載的內容",
+  "off_ok": "遊戲模式已關閉 — 重新接受本地模型回合。模型會在首次請求時重新載入；開啟的工作階段將在其下一則訊息繼續。",
+  "resume_prompt": "遊戲模式已關閉。從最後一個未完成的步驟恢復已暫停的工作 — 不要重做已經完成的工作。",
+  "tool_read_only": "gaming 工具為唯讀：使用 `/gaming on` 或 `/gaming off`（斜線命令、儀表板或桌面應用程式）變更模式。",
+  "unload_waiting": "正在等待執行中的作業完成後再卸載（已過去 {elapsed}）...",
+  "unload_confirmed": "模型已於 {time} 卸載 — 已釋放 VRAM：{freed}。",
+  "unload_unconfirmed": "已於 {time} 傳送卸載，但 {seconds} 秒後模型仍在常駐 — 可能是新請求重新載入了它。",
+  "unload_failed": "卸載失敗：{errors}。",
+  "unload_runtime_gone": "執行環境已不再執行；沒有可卸載的內容。"
 }

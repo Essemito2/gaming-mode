@@ -11,5 +11,17 @@
   "status_header": "Oyun modu durumu",
   "cmd_help": "Kullanım: /gaming on | off | status | auto [HH[:MM]] | auto off",
   "cmd_bad": "Tanınmayan komut. {help}",
-  "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor."
+  "recovered": "Gateway (yeniden) başlatılırken oyun modu AÇIK'tı; model VRAM'i boşaltmak için boşaltılıyor.",
+  "block": "⚡ **Oyun modu etkin** — yerel model yüklenmedi, bu yüzden bu tur işlenmedi. VRAM oyunlar için boş. Bitirdiğinizde `/gaming off` gönderin: açık oturumlar bir sonraki mesajlarında devam eder ve model ilk istekte yeniden yüklenir.",
+  "on_ok": "Oyun modu AÇIK — yeni model turları engelleniyor. Süren iş asla kesintiye uğramaz: {models} biter bitmez boşaltılacak; onay için `/gaming status` kontrol edin.",
+  "on_no_runtime": "Yerel model runtime'ı bulunamadı (çalışan bir Strata motoru veya llama.cpp sunucusu yok) — boşaltılacak bir şey yok. Önce bir yerel runtime etkinleştirin.",
+  "no_models": "runtime'da hazır bekleyen model yok — boşaltılacak bir şey yok",
+  "off_ok": "Oyun modu KAPALI — yerel model turları yeniden kabul ediliyor. Model ilk istekte yeniden yüklenir; açık oturumlar bir sonraki mesajlarında devam eder.",
+  "resume_prompt": "Oyun modu kapalı. Duraklatılan görevi son tamamlanmamış adımdan sürdü — zaten tamamladığınız işi yeniden yapmayın.",
+  "tool_read_only": "Oyun aracı salt okunurdur: modu `/gaming on` veya `/gaming off` (slash komutu, kontrol paneli veya masaüstü uygulaması) ile değiştirin.",
+  "unload_waiting": "Boşaltmadan önce süren işin bitmesi bekleniyor ({elapsed} geçti)...",
+  "unload_confirmed": "Model {time} boşaltıldı — VRAM serbest bırakıldı: {freed}.",
+  "unload_unconfirmed": "Boşaltma {time} gönderildi, ancak model {seconds} sn sonra hâlâ yüklü — muhtemelen yeni bir istek onu yeniden yükledi.",
+  "unload_failed": "Boşaltma başarısız: {errors}.",
+  "unload_runtime_gone": "Runtime artık çalışmıyor; boşaltılacak bir şey yok."
 }

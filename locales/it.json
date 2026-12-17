@@ -22,5 +22,6 @@
   "unload_confirmed": "Modello scaricato alle {time} — VRAM liberata: {freed}.",
   "unload_unconfirmed": "Unload inviato alle {time}, ma il modello è ancora residente dopo {seconds}s — una nuova richiesta l'ha probabilmente ricaricato.",
   "unload_failed": "Unload non riuscito: {errors}.",
-  "unload_runtime_gone": "Il runtime non è più in esecuzione; nulla da scaricare."
+  "unload_runtime_gone": "Il runtime non è più in esecuzione; nulla da scaricare.",
+  "resume_prompt": "La modalità gaming è disattivata. Riprendi l'attività in pausa dall'ultimo passaggio non completato — non rifare un lavoro che hai già completato."
 }
