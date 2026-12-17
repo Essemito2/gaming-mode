@@ -77,6 +77,20 @@ def _vram_delta(before) -> str:
     return f"{before} MB -> {after} MB"
 
 
+def _unload_error(e) -> str:
+    """Friendlier wording for the errors users actually see in the note.
+
+    A 409 means the engine went busy again between the idle check and the
+    unload POST — a new request reloaded it. The raw "HTTP 409 for
+    POST /unload?wait=60" only confused (field report, 2026-12-16).
+    """
+    if getattr(e, "code", None) == 409:
+        return ("runtime busy again — a new request reloaded it while the "
+                "unload was being sent; turn gaming mode on again once the "
+                "current work finishes")
+    return str(e)
+
+
 def _human_since(ts) -> str:
     try:
         s = max(0, int(time.time() - float(ts)))
@@ -227,8 +241,14 @@ class GamingMode:
             return {"success": False, "error": i18n.t("on_server_error", error=e)}
         if not ids:
             return {"success": False, "error": i18n.t("no_models")}
+        # Image-only listings are a feature flag, not residency (Strata marks
+        # its image model "loaded" unconditionally — the weights load per
+        # request in a separate process): they never gate activation and never
+        # ride the unload.
+        by_id = {m.get("id"): m for m in models if m.get("id")}
         loaded_ids = [i for i in ids
-                      if (next((m["status"] for m in models if m.get("id") == i), None) or {}).get("value")
+                      if not server.is_image_model(by_id.get(i))
+                      and ((by_id.get(i) or {}).get("status") or {}).get("value")
                       in (*server.RESIDENT, "sleeping")]
         self._set("models", ids)
         # No turn is interrupted and no other session is touched: new turns are
@@ -294,7 +314,12 @@ class GamingMode:
         else:
             st["server"] = {"present": True, "pid_alive": server.server_alive(info)}
             try:
-                st["models"] = server.models_by_status(info)
+                # image-only listings are "on demand", never resident
+                st["models"] = {
+                    m["id"]: ("on demand" if server.is_image_model(m)
+                              else server.model_status(m))
+                    for m in server.list_models(info) if m.get("id")
+                }
             except server.RouterError:
                 st["server"]["reachable"] = False
         st["memory"] = vram.report()
@@ -371,24 +396,32 @@ class GamingMode:
                 return
 
             before = _vram_used_mb()
-            ids = self.models
+            # Strata's /unload is engine-wide (the body carries no model id):
+            # one call frees the whole engine, and a second per-model call
+            # while a new request reloaded it answered 409 — the field failure
+            # of 2026-12-16 ("unload failed ... wait=60" aimed at the image
+            # model). Image-only listings are never targets; the router
+            # unloads per model, so there every id stays a target.
+            targets = server.unload_targets(info, self.models)
             failures = []
-            for mid in ids:
+            for mid in targets:
                 try:
                     server.unload(info, mid)
                     log.info("gaming-mode: unload requested for %s (runtime went idle after %s of waiting)",
                              mid, _fmt_elapsed(waited))
                 except server.RouterError as e:
-                    failures.append(f"{mid}: {e}")
+                    failures.append(f"{mid}: {_unload_error(e)}")
                     log.warning("gaming-mode: unload failed for %s: %s", mid, e)
 
-            # verify it actually left VRAM (lazy reload race, see README)
+            # verify it actually left VRAM (lazy reload race, see README).
+            # Only the unload targets count: an image listing stays "loaded"
+            # forever by design and would keep the check unconfirmed.
             confirmed = True
             end = time.time() + UNLOAD_VERIFY_S
             while time.time() < end:
                 try:
                     statuses = server.models_by_status(info)
-                    if all(statuses.get(i) not in (*server.RESIDENT, "sleeping") for i in ids):
+                    if all(statuses.get(i) not in (*server.RESIDENT, "sleeping") for i in targets):
                         break
                 except server.RouterError:
                     break  # runtime gone == freed
@@ -587,7 +620,18 @@ class GamingMode:
 
     @staticmethod
     def _format_status(st: dict) -> str:
-        models = ", ".join(f"{m} ({s})" for m, s in (st.get("models") or {}).items()) or "n/a"
+        """One fact per line — the old single pipe-joined line was reported
+        unreadable in the field (2026-12-16)."""
+        lines = [f"mode: {'ON' if st['active'] else 'off'}"]
+        if st["active"]:
+            lines.append(f"since: {st['since']} — model unloaded: "
+                         f"{'yes' if st['unloaded'] else 'no'}")
+        models = st.get("models") or {}
+        if models:
+            lines.append("models:")
+            lines.extend(f"  {m}: {s}" for m, s in models.items())
+        else:
+            lines.append("models: n/a")
         mem = st.get("memory") or {}
         bits = []
         gpu, ram = mem.get("gpu"), mem.get("ram")
@@ -595,10 +639,11 @@ class GamingMode:
             bits.append(f"GPU {gpu['used_mb']}/{gpu['total_mb']} MB ({gpu.get('name')})")
         if ram:
             bits.append(f"RAM available {ram['available']} of {ram['total']}")
+        lines.append(" | ".join(bits) if bits else "memory: n/a")
         server = st.get("server") or {}
         srv = "server down" if not server.get("present") else (
             "server ok" if server.get("pid_alive") else "server gone")
-        return (f"mode: {'ON' if st['active'] else 'off'} | unloaded: {st['unloaded']} | "
-                f"since: {st['since']} | auto-off: {st['auto_off']} | {srv} | "
-                f"models: {models} | " + (", ".join(bits) if bits else "memory: n/a")
-                + (f" | note: {st['note']}" if st.get("note") else ""))
+        lines.append(f"auto-off: {st['auto_off']} | {srv}")
+        if st.get("note"):
+            lines.append(f"note: {st['note']}")
+        return "\n".join(lines)

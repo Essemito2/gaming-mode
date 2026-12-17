@@ -42,7 +42,7 @@ const TOASTS = {
     kind: 'info',
     accentColor: '#e3b341',
     title: 'Gaming Mode on',
-    message: 'Local models unloaded — VRAM is free for gaming.',
+    message: 'New turns are blocked — models unload once the running work finishes.',
   },
   off: {
     kind: 'success',
@@ -131,7 +131,7 @@ function GamingChip() {
   const mode = (status && status.chip_click) === 'double' ? 'double' : 'single'
   const label = busy || !loaded ? '…' : active ? 'ON' : 'off'
   const stateLine = active
-    ? 'Gaming Mode ON — local models unloaded' +
+    ? 'Gaming Mode ON — ' + (status.unloaded ? 'models unloaded' : 'waiting to unload models') +
       (models.length ? ': ' + models.join(', ') : '')
     : 'Gaming Mode off — local models active'
   const actionLine = !loaded
@@ -337,7 +337,9 @@ function GamingPage() {
       jsx('p', {
         style: { opacity: 0.65, fontSize: '13px', marginTop: '2px', marginBottom: '18px' },
         children: active
-          ? 'Local models are unloaded so your GPU is free. They reload on the first request after you turn gaming mode off.'
+          ? (status && status.unloaded
+              ? 'Local models are unloaded so your GPU is free. They reload on the first request after you turn gaming mode off.'
+              : 'New model turns are blocked. Local models unload once the running work finishes, freeing your GPU; they reload on the first request after you turn gaming mode off.')
           : 'Local models are active. Turn gaming mode on to free VRAM.',
       }),
 

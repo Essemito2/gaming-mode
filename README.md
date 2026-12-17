@@ -148,14 +148,20 @@ it** (installed plugins ship opt-in).
 
 ## Verification status
 
-What the 93 unit tests cover, what has been checked live, and what is not
-verified yet. Last full test run: 2026-12-16 (93 tests, all green).
+What the 99 unit tests cover, what has been checked live, and what is not
+verified yet. Last full test run: 2026-12-17 (99 tests, all green).
 
 - **Core behaviour**: on/off/status/auto, the `pre_llm_call` veto, busy-drain
   then unload with no force-unload deadline, differentiated outcome notes
   (waiting / confirmed with VRAM delta / unconfirmed / failed / runtime
   gone), unload verification, daily auto-off + boot catch-up, state
   broadcast — unit-tested with a fake state and stub HTTP runtimes.
+- **Strata image models**: image-only listings (Strata's hardcoded "loaded"
+  feature flag, not residency) are never unload targets and never gate
+  activation; Strata gets exactly one engine-wide `/unload` call; the verify
+  step ignores image entries; status shows them as "on demand" —
+  unit-tested. Field failure 2026-12-16: the second per-model unload call
+  answered 409 ("unload failed ... wait=60").
 - **Read-only tool**: the model-callable tool refuses on/off/auto and serves
   status only (catalog review, 2026-12) — unit-tested.
 - **Strata terminal discovery**: ready-file detection, newest-wins,
@@ -165,7 +171,9 @@ verified yet. Last full test run: 2026-12-16 (93 tests, all green).
   a full on→off cycle against a live Strata instance is still to be
   re-verified after the review fixes. The new unload reporting (wait note
   with elapsed time, VRAM delta, lifecycle logs) awaits a live re-test with
-  a long-running task (user test, 2026-12-16).
+  a long-running task (user test, 2026-12-16). The 2026-12-17 field fixes
+  (image-model unload, honest on-toast, multi-line status) await a live
+  on→off cycle too.
 
 ## Disclosures
 

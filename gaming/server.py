@@ -47,7 +47,13 @@ class RouterError(Exception):
     """The runtime is unreachable or answered an error.
 
     Name kept for backwards compatibility — it covers both runtimes.
+    ``code`` carries the HTTP status when the runtime answered one (None for
+    connection problems), so callers can tell a 409-busy apart.
     """
+
+    def __init__(self, message: str, code: int | None = None):
+        super().__init__(message)
+        self.code = code
 
 
 def hermes_home_candidates() -> list[Path]:
@@ -285,7 +291,7 @@ def _http(info: dict, method: str, path: str, body: dict | None = None,
         with urlopen(req, timeout=timeout) as r:
             text = r.read().decode("utf-8", "replace")
     except HTTPError as e:
-        raise RouterError(f"HTTP {e.code} for {method} {path}") from e
+        raise RouterError(f"HTTP {e.code} for {method} {path}", code=e.code) from e
     except (URLError, OSError) as e:
         raise RouterError(f"cannot reach runtime at {info['base']}: {e}") from e
     if raw:
@@ -319,6 +325,46 @@ def model_status(m: dict) -> str | None:
 def models_by_status(info: dict) -> dict:
     """{model_id: status_value} for every listed model."""
     return {m["id"]: model_status(m) for m in list_models(info) if m.get("id")}
+
+
+def is_image_model(m: dict | None) -> bool:
+    """True for image-generator listings, not resident chat engines.
+
+    Strata lists its image model in ``/v1/models`` with a hardcoded
+    ``status: "loaded"`` whenever image generation is configured — a feature
+    flag, not residency (the weights are loaded by a separate process per
+    request and freed when it exits). The field to trust is the output
+    modality: image-only entries are never unload targets and never count as
+    "resident" for gaming mode.
+    """
+    if not isinstance(m, dict):
+        return False
+    arch = m.get("architecture")
+    mods = arch.get("output_modalities") if isinstance(arch, dict) else None
+    if not isinstance(mods, (list, tuple)) or not mods:
+        return False
+    return all(str(x).lower() == "image" for x in mods)
+
+
+def unload_targets(info: dict, model_ids: list) -> list:
+    """Model ids the unload worker should ask the runtime to free.
+
+    Strata's ``/unload`` is engine-wide — the request body carries no model
+    id, one call frees the whole engine, and a second call while a new
+    request has reloaded it answers 409 (the 2026-12-16 field failure:
+    "unload failed ... wait=60" aimed at the image model). So Strata gets
+    exactly one target: the first non-image model. Image-only listings are
+    never targets on either runtime. The llama.cpp router unloads per model,
+    so every configured id stays a target there.
+    """
+    ids = [m for m in (model_ids or []) if m]
+    if info.get("runtime") != "strata":
+        return ids
+    try:
+        image_ids = {m.get("id") for m in list_models(info) if is_image_model(m)}
+    except RouterError:
+        image_ids = set()
+    return [m for m in ids if m not in image_ids][:1]
 
 
 def is_busy(info: dict, model_ids: list | None = None) -> bool:

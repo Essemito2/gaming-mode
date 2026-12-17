@@ -426,7 +426,7 @@ class TestCommandAdapter(PluginBase):
         out = gm.handle_command("on")
         self.assertIn("Gaming mode ON", out)
         self.assertIn("mode: ON", out)
-        self.assertIn("TestModel-7B (unloaded)", out)
+        self.assertIn("TestModel-7B: unloaded", out)
 
     def test_command_status(self):
         out = self.gm.handle_command("status")
@@ -720,6 +720,9 @@ class FakeStrata(BaseHTTPRequestHandler):
     queued = 0
     unload_calls = 0
     key = "test-key"
+    # extra /v1/models entries (e.g. an image model with the engine's
+    # hardcoded "loaded" status); reset by every setUp that serves them
+    extra_models = None
 
     def log_message(self, *args):  # silence
         pass
@@ -751,8 +754,10 @@ class FakeStrata(BaseHTTPRequestHandler):
                 self._send(401, {"error": "authentication_error"})
                 return
             st = "loaded" if FakeStrata.loaded else "unloaded"
-            self._send(200, {"data": [{"id": "StrataModel-30B",
-                                       "status": {"value": st}}]})
+            data = [{"id": "StrataModel-30B", "status": {"value": st}}]
+            if FakeStrata.extra_models:
+                data.extend(FakeStrata.extra_models)
+            self._send(200, {"data": data})
         else:
             self._send(404, {"error": "not found"})
 
@@ -795,6 +800,7 @@ class TestStrataRuntime(unittest.TestCase):
         FakeStrata.busy = False
         FakeStrata.queued = 0
         FakeStrata.unload_calls = 0
+        FakeStrata.extra_models = None
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         self.strata_dir = self.tmp / "strata-instances"
@@ -929,6 +935,77 @@ class TestStrataRuntime(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertIn("No local-model runtime", res["error"])
 
+    # Strata lists its image model in /v1/models with a hardcoded "loaded"
+    # status — a feature flag, not residency. Mirror that here.
+    IMAGE_ENTRY = {"id": "ImageModel-1B",
+                   "architecture": {"output_modalities": ["image"]},
+                   "status": {"value": "loaded"}}
+
+    def test_on_unloads_engine_once_ignoring_image_model(self):
+        # Strata's /unload is engine-wide: exactly one call, aimed at a real
+        # chat model, and the image listing (always "loaded") is never a
+        # target — the second per-model call answered 409 in the field
+        # (2026-12-16). Verification must also confirm despite the image
+        # entry still saying "loaded".
+        _write_instance(self.tmp, self.port)
+        FakeStrata.extra_models = [dict(self.IMAGE_ENTRY)]
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(self.wait_for(lambda: FakeStrata.unload_calls == 1))
+        self.assertFalse(FakeStrata.loaded)
+        self.assertTrue(self.wait_for(lambda: gm.unloaded),
+                        "unload never confirmed while the image entry stayed loaded")
+        self.assertIn("unloaded", gm._get("note", ""))
+
+    def test_on_activates_when_chat_engine_already_unloaded(self):
+        # chat engine gone + image listing still "loaded": activation no
+        # longer depends on a fake-resident image entry — the mode turns on,
+        # nothing is unloaded, no worker call.
+        _write_instance(self.tmp, self.port)
+        FakeStrata.extra_models = [dict(self.IMAGE_ENTRY)]
+        FakeStrata.loaded = False
+        gm = self._gm()
+        res = gm.op_on()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(gm.active)
+        self.assertTrue(gm.unloaded)
+        self.assertEqual(FakeStrata.unload_calls, 0)
+        self.assertIn("already unloaded", res["message"])
+
+    def test_status_marks_image_model_on_demand(self):
+        _write_instance(self.tmp, self.port)
+        FakeStrata.extra_models = [dict(self.IMAGE_ENTRY)]
+        gm = self._gm()
+        st = gm._status()
+        self.assertEqual(st["models"]["StrataModel-30B"], "loaded")
+        self.assertEqual(st["models"]["ImageModel-1B"], "on demand")
+
+
+class TestUnloadTargets(unittest.TestCase):
+    """The Strata engine-wide unload plan (pure functions; the dead-endpoint
+    fallback case needs no live server)."""
+
+    def test_is_image_model(self):
+        self.assertTrue(server.is_image_model(
+            {"architecture": {"output_modalities": ["image"]}}))
+        self.assertFalse(server.is_image_model(
+            {"architecture": {"output_modalities": ["text", "image"]}}))
+        self.assertFalse(server.is_image_model(
+            {"architecture": {"output_modalities": ["text"]}}))
+        self.assertFalse(server.is_image_model({"id": "chat-model"}))
+        self.assertFalse(server.is_image_model(None))
+
+    def test_router_targets_every_model(self):
+        info = {"runtime": "llamacpp", "base": "http://127.0.0.1:1", "key": ""}
+        self.assertEqual(server.unload_targets(info, ["a", "b"]), ["a", "b"])
+
+    def test_strata_single_chat_target(self):
+        # dead endpoint: list_models fails -> no image ids known -> the first
+        # id only (one engine-wide call)
+        info = {"runtime": "strata", "base": "http://127.0.0.1:1", "key": ""}
+        self.assertEqual(server.unload_targets(info, ["a", "b"]), ["a"])
+
 
 def _write_ready(state_dir: Path, port: int, model: str = "StrataModel-30B",
                  name: str = "instance.ready.json",
@@ -980,6 +1057,7 @@ class TestStrataTerminalRuntime(unittest.TestCase):
         FakeStrata.busy = False
         FakeStrata.queued = 0
         FakeStrata.unload_calls = 0
+        FakeStrata.extra_models = None
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
         # hermetic: native-instances discovery off; the terminal state dir is a fixture
