@@ -1,5 +1,5 @@
 name: gaming-mode
-version: 0.8.0
+version: 0.8.1
 manifest_version: 2
 description: "Pause local inference (Strata or llama.cpp) to free VRAM for gaming. /gaming on blocks new model turns and unloads the model once the runtime is idle (running turns finish on their own — nothing is interrupted); /gaming off unblocks and the model reloads on the first request. The model-callable gaming tool is read-only (status). Includes live status, a daily auto-off, a dashboard badge, and a desktop-app surface (status chip that toggles the mode on single/double click, settings page, palette commands, state-change toasts)."
 

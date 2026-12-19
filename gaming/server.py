@@ -6,11 +6,15 @@ engine first and falls back to the Hermes-managed **llama.cpp router**.
 Strata — engine instance files ``~/.strata/data/native-instances/*.json``
 (``{host, port, api_key, model_name, ...}``; the newest mtime is the live
 instance — Strata rewrites the file and restarts the engine on every settings
-change). The **terminal** build keeps no such file: it marks a live instance
+change). Only host/port/model are read from those files: the engine API key
+is NEVER scraped from them — it comes from the user-declared
+``HERMES_GAMING_STRATA_API_KEY`` env var (:func:`strata_api_key`). The
+**terminal** build keeps no such file: it marks a live instance
 with ``~/.local/state/strata/runtime/*.ready.json`` (``{bound_host,
 bound_port, api_url, model_id, ...}``), with the ``launch/*.json`` run configs
 as the host/port fallback (``HERMES_GAMING_STRATA_STATE_DIR`` overrides that
-dir). ``base`` = ``http://host:port``:
+dir); its API is unauthenticated, so no key needs declaring. ``base`` =
+``http://host:port``:
 
     GET  /health                  liveness + load state (no auth needed)
     GET  /status                  {"busy": bool, "queued": int, ...} (Bearer key)
@@ -21,6 +25,10 @@ dir). ``base`` = ``http://host:port``:
                                   JSON body (the engine's CSRF guard requires
                                   the content type). Unloading keeps the spawn
                                   config: the model reloads on the next request.
+
+    Authenticated requests (Bearer key) never follow redirects: following
+    would resend the key to the redirect target, so a 3xx is refused and
+    surfaced as an error instead.
 
 llama.cpp router — ``runtimes/llamacpp/server.json``. The endpoints mirror
 what Hermes' own local-runtime supervisor uses:
@@ -40,7 +48,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 
 
 class RouterError(Exception):
@@ -89,11 +97,24 @@ def strata_instances_dir() -> Path:
     return Path.home() / ".strata" / "data" / "native-instances"
 
 
+def strata_api_key() -> str:
+    """The Strata engine API key, ONLY as declared by the user through the
+    ``HERMES_GAMING_STRATA_API_KEY`` environment variable (e.g. in the
+    profile's .env). Engine keys are never scraped from Strata's own instance
+    files — those are read for host/port/model discovery only. Unset (the
+    common case: the terminal build's API is unauthenticated) means keyless
+    probing; an engine that demands auth then stays undetected rather than
+    the plugin guessing at credentials."""
+    return os.environ.get("HERMES_GAMING_STRATA_API_KEY", "")
+
+
 def _strata_candidates() -> list[dict]:
-    """Strata instance files as runtime infos, newest first. Strata rewrites
-    the file and restarts the engine on every settings change, so the newest
-    mtime is the live instance; stale files for the same engine (older keys)
-    are rejected by the key check in :func:`_strata_probe`."""
+    """Strata instance files as runtime infos, newest first — host/port/model
+    only, never credentials (Strata rewrites the file and restarts the engine
+    on every settings change, so the newest mtime is the live instance). The
+    engine key is the user-declared :func:`strata_api_key`; a wrong or absent
+    declaration gets a 401 on /status and :func:`_strata_probe` rejects the
+    candidate."""
     try:
         files = sorted(strata_instances_dir().glob("*.json"),
                        key=lambda p: p.stat().st_mtime, reverse=True)
@@ -113,7 +134,7 @@ def _strata_candidates() -> list[dict]:
             continue
         host = str(data.get("host") or "127.0.0.1")
         out.append({"base": f"http://{host}:{port}",
-                    "key": data.get("api_key") or "",
+                    "key": strata_api_key(),
                     "pid": 0,
                     "runtime": "strata",
                     "model": data.get("model_name") or "",
@@ -210,13 +231,37 @@ def _strata_terminal_candidates() -> list[dict]:
     return out
 
 
-def _strata_probe(c: dict) -> bool:
-    """True if the engine at ``c`` is up and its api_key is accepted.
+class _RefuseRedirects(HTTPRedirectHandler):
+    """Refuse redirects instead of following them on authenticated requests:
+    following would resend the Authorization header — and with it the engine
+    key — to the redirect target. Per urllib's own contract for
+    ``redirect_request``, raising HTTPError stops the chain for every handler."""
 
-    /health needs no auth; a definitive 401 on /status means the key is stale
-    (an older instance file) and rejects the candidate — any other /status
-    result (engine starting, model unloaded, unreachable) keeps it: health
-    already proved the process is up."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise HTTPError(req.full_url, code, msg, headers, fp)
+
+
+_AUTHED_OPENER = None
+
+
+def _authed_opener():
+    """Opener for authenticated requests: redirects refused (surfaced as
+    HTTPError 3xx), everything else as the default opener. Built lazily, then
+    cached; keyless callers keep using plain :func:`urlopen`."""
+    global _AUTHED_OPENER
+    if _AUTHED_OPENER is None:
+        _AUTHED_OPENER = build_opener(_RefuseRedirects())
+    return _AUTHED_OPENER
+
+
+def _strata_probe(c: dict) -> bool:
+    """True if the engine at ``c`` is up and its declared key is accepted.
+
+    /health needs no auth; a definitive 401 on /status means the declared key
+    is wrong (or the engine wants none and one was declared anyway) and
+    rejects the candidate — any other /status result (engine starting, model
+    unloaded, unreachable, a refused redirect) keeps it: health already proved
+    the process is up. Authenticated /status calls refuse redirects."""
     try:
         with urlopen(Request(c["base"] + "/health"), timeout=2.5) as r:
             if r.status != 200:
@@ -224,8 +269,9 @@ def _strata_probe(c: dict) -> bool:
     except (HTTPError, URLError, OSError):
         return False
     headers = {"Authorization": "Bearer " + c["key"]} if c["key"] else {}
+    open_fn = _authed_opener().open if c["key"] else urlopen
     try:
-        with urlopen(Request(c["base"] + "/status", headers=headers), timeout=3.0) as r:
+        with open_fn(Request(c["base"] + "/status", headers=headers), timeout=3.0) as r:
             return r.status == 200
     except HTTPError as e:
         return e.code != 401
@@ -287,8 +333,9 @@ def _http(info: dict, method: str, path: str, body: dict | None = None,
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     req = Request(url, data=data, headers=headers, method=method)
+    open_fn = _authed_opener().open if info["key"] else urlopen
     try:
-        with urlopen(req, timeout=timeout) as r:
+        with open_fn(req, timeout=timeout) as r:
             text = r.read().decode("utf-8", "replace")
     except HTTPError as e:
         raise RouterError(f"HTTP {e.code} for {method} {path}", code=e.code) from e

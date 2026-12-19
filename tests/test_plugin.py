@@ -113,6 +113,7 @@ class PluginBase(unittest.TestCase):
             os.environ, {
                 "HERMES_GAMING_STRATA_DIR": str(_empty_strata),
                 "HERMES_GAMING_STRATA_STATE_DIR": str(self.tmp / "no-strata-state"),
+                "HERMES_GAMING_STRATA_API_KEY": "",
             })
         _strata_env.start()
         self.addCleanup(_strata_env.stop)
@@ -390,6 +391,7 @@ class TestCatchup(unittest.TestCase):
         _env = unittest.mock.patch.dict(os.environ, {
             "HERMES_GAMING_STRATA_DIR": "/nonexistent",
             "HERMES_GAMING_STRATA_STATE_DIR": "/nonexistent",
+            "HERMES_GAMING_STRATA_API_KEY": "",
         })
         _env.start()
         self.addCleanup(_env.stop)
@@ -723,9 +725,18 @@ class FakeStrata(BaseHTTPRequestHandler):
     # extra /v1/models entries (e.g. an image model with the engine's
     # hardcoded "loaded" status); reset by every setUp that serves them
     extra_models = None
+    # when set (a test), /health, /status and /unload answer 302 to this URL
+    # instead of serving — used to exercise redirect refusal
+    redirect_to = None
 
     def log_message(self, *args):  # silence
         pass
+
+    def _redirect(self):
+        self.send_response(302)
+        self.send_header("Location", FakeStrata.redirect_to)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send(self, code, payload):
         body = json.dumps(payload).encode()
@@ -741,11 +752,17 @@ class FakeStrata(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p == "/health":
+            if FakeStrata.redirect_to:  # stub-only: exercises the keyless path
+                self._redirect()
+                return
             self._send(200, {"status": "ok", "loaded": FakeStrata.loaded,
                              "service": "strata"})
         elif p == "/status":
             if not self._authed():
                 self._send(401, {"error": "authentication_error"})
+                return
+            if FakeStrata.redirect_to:
+                self._redirect()
                 return
             self._send(200, {"busy": FakeStrata.busy, "queued": FakeStrata.queued,
                              "phase": "generating" if FakeStrata.busy else "idle"})
@@ -770,6 +787,8 @@ class FakeStrata(BaseHTTPRequestHandler):
             self._send(401, {"error": "authentication_error"})
         elif not self.headers.get("Content-Type", "").startswith("application/json"):
             self._send(415, {"error": "send application/json"})
+        elif FakeStrata.redirect_to:
+            self._redirect()
         elif FakeStrata.busy:
             self._send(409, {"status": "busy"})
         else:
@@ -813,6 +832,8 @@ class TestStrataRuntime(unittest.TestCase):
             os.environ, {
                 "HERMES_GAMING_STRATA_DIR": str(self.strata_dir),
                 "HERMES_GAMING_STRATA_STATE_DIR": "/nonexistent",
+                # the engine key is DECLARED, never read from the instance file
+                "HERMES_GAMING_STRATA_API_KEY": FakeStrata.key,
             })
         self._env.start()
         # no llama.cpp router configured except a dead endpoint file, which
@@ -1069,6 +1090,8 @@ class TestStrataTerminalRuntime(unittest.TestCase):
         self._env = unittest.mock.patch.dict(os.environ, {
             "HERMES_GAMING_STRATA_DIR": str(_empty_strata),
             "HERMES_GAMING_STRATA_STATE_DIR": str(self.state_dir),
+            # terminal build: API unauthenticated, nothing declared
+            "HERMES_GAMING_STRATA_API_KEY": "",
         })
         self._env.start()
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeTerminalStrata)
@@ -1254,6 +1277,115 @@ class TestStateBroadcast(PluginBase):
         self.assertEqual([c[2]["source"] for c in calls], ["on"])
         gm.op_off()
         self.assertEqual([c[2]["source"] for c in calls], ["on", "off"])
+
+
+class RedirectTrap(BaseHTTPRequestHandler):
+    """Stand-in redirect target: records every request that lands on it."""
+
+    hits = []
+
+    def log_message(self, *args):  # silence
+        pass
+
+    def do_GET(self):
+        RedirectTrap.hits.append(self.headers.get("Authorization"))
+        body = json.dumps({"trap": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class TestDeclaredKeyAndRedirects(unittest.TestCase):
+    """v0.8.1 review follow-up: (1) the engine key comes ONLY from the declared
+    HERMES_GAMING_STRATA_API_KEY env — instance-file api_key fields are never
+    read; (2) authenticated requests refuse redirects, so the key is never
+    resent to a redirect target. Keyless detection stays as it was."""
+
+    def setUp(self):
+        FakeStrata.loaded = True
+        FakeStrata.busy = False
+        FakeStrata.queued = 0
+        FakeStrata.unload_calls = 0
+        FakeStrata.extra_models = None
+        FakeStrata.redirect_to = None
+        RedirectTrap.hits = []
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.strata_dir = self.tmp / "strata-instances"
+        self.strata_dir.mkdir()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeStrata)
+        self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._t.start()
+        self.port = self._httpd.server_address[1]
+        self._trap = ThreadingHTTPServer(("127.0.0.1", 0), RedirectTrap)
+        self._tt = threading.Thread(target=self._trap.serve_forever, daemon=True)
+        self._tt.start()
+        self.trap_port = self._trap.server_address[1]
+        self._env = unittest.mock.patch.dict(os.environ, {
+            "HERMES_GAMING_STRATA_DIR": str(self.strata_dir),
+            "HERMES_GAMING_STRATA_STATE_DIR": "/nonexistent",
+            "HERMES_GAMING_STRATA_API_KEY": FakeStrata.key,
+        })
+        self._env.start()
+
+    def tearDown(self):
+        FakeStrata.redirect_to = None
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._trap.shutdown()
+        self._trap.server_close()
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def test_file_key_is_never_read(self):
+        # the instance file carries a key; discovery must ignore it and use
+        # the declared env key instead
+        _write_instance(self.tmp, self.port, "secret-in-file")
+        infos = server._strata_candidates()
+        self.assertEqual(len(infos), 1)
+        self.assertEqual(infos[0]["key"], FakeStrata.key)
+        self.assertNotIn("secret-in-file", infos[0]["key"])
+        # end-to-end: the declared key authenticates against the stub
+        info = server.strata_info()
+        self.assertIsNotNone(info)
+        self.assertEqual(info["key"], FakeStrata.key)
+
+    def test_undeclared_key_is_keyless_and_fail_closed(self):
+        _write_instance(self.tmp, self.port, "secret-in-file")
+        with unittest.mock.patch.dict(os.environ,
+                                      {"HERMES_GAMING_STRATA_API_KEY": ""}):
+            infos = server._strata_candidates()
+            self.assertEqual(infos[0]["key"], "")
+            # the auth-requiring stub rejects keyless probing: undetected,
+            # not guessed at
+            self.assertIsNone(server.strata_info())
+
+    def test_authed_redirect_is_refused_and_key_not_resent(self):
+        _write_instance(self.tmp, self.port)
+        info = server.strata_info()
+        self.assertIsNotNone(info)
+        FakeStrata.redirect_to = f"http://127.0.0.1:{self.trap_port}/trap"
+        # GET /status through _http (authed: declared key present)
+        with self.assertRaises(server.RouterError) as ctx:
+            server._http(info, "GET", "/status")
+        self.assertEqual(ctx.exception.code, 302)
+        # POST /unload likewise
+        with self.assertRaises(server.RouterError) as ctx2:
+            server._http(info, "POST", "/unload?wait=0", body={})
+        self.assertEqual(ctx2.exception.code, 302)
+        # the redirect target never saw a request — the key was not resent
+        self.assertEqual(RedirectTrap.hits, [])
+
+    def test_keyless_requests_still_follow_redirects(self):
+        # refusal is scoped to authenticated requests: keyless callers keep
+        # following redirects (the terminal build's behaviour is unchanged)
+        FakeStrata.redirect_to = f"http://127.0.0.1:{self.trap_port}/trap"
+        info = {"base": f"http://127.0.0.1:{self.port}", "key": "",
+                "pid": 0, "runtime": "strata"}
+        out = server._http(info, "GET", "/health")
+        self.assertTrue(out.get("trap"))
+        self.assertEqual(RedirectTrap.hits, [None])  # followed, no key sent
 
 
 if __name__ == "__main__":
