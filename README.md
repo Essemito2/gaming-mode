@@ -78,16 +78,21 @@ model reloads lazily on the first request.
   detected first; the llama.cpp router (`server.json`) is the fallback.
   `HERMES_GAMING_STRATA_DIR` / `HERMES_GAMING_STRATA_STATE_DIR` override the
   detection roots (tests use them).
-- **Credentials & redirects (v0.8.1)**: from the runtime state files only
+- **Credentials & redirects (v0.8.2)**: from the runtime state files only
   host/port/model are read — Strata engine keys are never scraped from them.
   A Strata engine key is used only when declared via
   `HERMES_GAMING_STRATA_API_KEY` (only installs whose API requires auth need
-  it; the terminal build is unauthenticated and needs nothing). Undeclared =
-  keyless detection; an engine that demands auth then stays undetected rather
-  than the plugin guessing at credentials. Authenticated requests never
-  follow redirects, so the key cannot be resent to a redirect target. The
-  llama.cpp router endpoint file is Hermes-managed and keeps its local key
-  (used only to authenticate with that same loopback runtime).
+  it; the terminal build is unauthenticated and needs nothing). The
+  declaration is read through the active profile's secret scope
+  (`agent.secret_scope.get_secret`), so a gateway serving several profiles
+  never uses one profile's key for another; the value resolved in the request
+  is handed to the background unload worker, which never re-reads it outside
+  that context. Undeclared = keyless detection; an engine that demands auth
+  then stays undetected rather than the plugin guessing at credentials.
+  Authenticated requests never follow redirects, so the key cannot be resent
+  to a redirect target. The llama.cpp router endpoint file is Hermes-managed
+  and keeps its local key (used only to authenticate with that same loopback
+  runtime).
 
 ## Dashboard badge (web UI)
 
@@ -158,8 +163,8 @@ it** (installed plugins ship opt-in).
 
 ## Verification status
 
-What the 103 unit tests cover, what has been checked live, and what is not
-verified yet. Last full test run: 2026-12-19 (103 tests, all green).
+What the 107 unit tests cover, what has been checked live, and what is not
+verified yet. Last full test run: 2026-12-22 (107 tests, all green).
 
 - **Core behaviour**: on/off/status/auto, the `pre_llm_call` veto, busy-drain
   then unload with no force-unload deadline, differentiated outcome notes
@@ -185,6 +190,17 @@ verified yet. Last full test run: 2026-12-19 (103 tests, all green).
   surfaces as a runtime error and the redirect target never sees the key) —
   unit-tested with a redirect-target stub that records incoming requests;
   keyless requests keep following redirects, unchanged.
+- **Profile-scoped key resolution (v0.8.2)**: the declared key is read through
+  the active profile's secret scope (`agent.secret_scope.get_secret`), the
+  value resolved in the request context is handed to the background unload
+  worker (which never re-resolves the key out of context), and an
+  unresolvable read fails closed to keyless — unit-tested with a stubbed
+  scope module (scoped read wins over the process env and the instance file,
+  unscoped read fails closed, undeclared stays empty, worker hand-off).
+  NOT verified live: a real multiplexed gateway serving several profiles
+  (this machine runs single-profile — the scoped path is exercised only
+  against stubs), and the boot catch-up worker resolving best-effort with no
+  request context.
 - **Live**: Strata terminal instance detected and probed on this machine;
   a full on→off cycle against a live Strata instance passed a user-run
   live test (reported 2026-12-18), covering the wait-then-unload path
@@ -197,12 +213,13 @@ verified yet. Last full test run: 2026-12-19 (103 tests, all green).
 - **Local reads only.** The plugin reads the local runtime's own endpoint
   files — Strata's engine instances (`~/.strata/data/native-instances/*.json`)
   or, for the terminal build, its runtime state
-  (`~/.local/state/strata/runtime/*.ready.json`, `launch/*.json`), or Hermes'
-  managed llama.cpp endpoint file (`runtimes/llamacpp/server.json`)
-  — including their local API keys, which are used only to authenticate with
-  that same loopback runtime, and calls only that runtime (Strata: `/health`,
-  `/status`, `/v1/models`, `POST /unload`; router: `/models`, `/slots`,
-  `/metrics`, `POST /models/unload`).
+  (`~/.local/state/strata/runtime/*.ready.json`, `launch/*.json`) — host/port/
+  model only, never their API keys — and, as the llama.cpp fallback, Hermes'
+  managed endpoint file (`runtimes/llamacpp/server.json`), which keeps its
+  local key (used only to authenticate with that same loopback runtime).
+  Calls go only to that runtime (Strata: `/health`, `/status`, `/v1/models`,
+  `POST /unload`; router: `/models`, `/slots`, `/metrics`,
+  `POST /models/unload`).
   `status` also probes local GPU/RAM counters best-effort: `nvidia-smi`
   (NVIDIA, Linux/Windows), `rocm-smi` or `/sys/class/drm` (AMD, Linux),
   `free` or `/proc/meminfo` (Linux RAM), `memory_pressure`/`vm_stat`/`sysctl`

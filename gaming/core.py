@@ -36,6 +36,7 @@ drain detection in a future release.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import logging
 import re
@@ -223,15 +224,21 @@ class GamingMode:
         return None
 
     # ---------------- runtime ----------------
-    def _info(self):
-        return server.server_info(self._info_path)
+    def _info(self, api_key: str | None = None):
+        return server.server_info(self._info_path, api_key)
 
     # ---------------- operations ----------------
     def op_on(self) -> dict:
         if self.active:
             return {"success": True, "message": i18n.t("on_already", since=self.since_str()),
                     "state": self._status()}
-        info = self._info()
+        # Resolve the engine key HERE — in the command/dashboard request
+        # context, where the active profile's secret scope is bound (catalog
+        # review, 2026-12-22) — and hand the value to the background unload
+        # worker: the worker must never re-resolve the key itself, because a
+        # background thread has no profile scope of its own.
+        api_key = server.strata_api_key()
+        info = self._info(api_key)
         if not info:
             return {"success": False, "error": i18n.t("on_no_runtime")}
         try:
@@ -257,7 +264,8 @@ class GamingMode:
         # own before the model leaves VRAM (catalog review, 2026-12).
         if loaded_ids:
             self._set_active(True, source="on", unloaded=False, note="")
-            self._background(self._ensure_unloaded, "gaming-mode-unload")
+            self._background(functools.partial(self._ensure_unloaded, api_key),
+                             "gaming-mode-unload")
             message = i18n.t("on_ok", models=", ".join(ids))
         else:
             self._set_active(True, source="on", unloaded=True, note="")
@@ -358,8 +366,15 @@ class GamingMode:
         t = threading.Thread(target=fn, name=name, daemon=True)
         t.start()
 
-    def _ensure_unloaded(self) -> None:
-        """Wait for running work to finish, then unload the model(s) and verify VRAM freed."""
+    def _ensure_unloaded(self, api_key: str | None = None) -> None:
+        """Wait for running work to finish, then unload the model(s) and verify VRAM freed.
+
+        ``api_key`` is the engine key handed over by the request that turned
+        the mode on (catalog review, 2026-12-22): the worker never
+        re-resolves the key itself, because a background thread has no
+        profile scope bound. ``None`` (the boot catch-up, which has no
+        request context) resolves it best-effort here — failing closed to
+        keyless when no scope is bound."""
         try:
             # Wait for the runtime's own busy flag to go idle. No deadline:
             # unloading under running work would just be undone by its next
@@ -369,7 +384,7 @@ class GamingMode:
             last_note = -UNLOAD_NOTE_EVERY_S
             log.info("gaming-mode: unload worker started; waiting for the runtime to go idle")
             while self.active:
-                info = self._info()
+                info = self._info(api_key)
                 if not info or not server.server_alive(info):
                     break
                 try:
@@ -388,7 +403,7 @@ class GamingMode:
                 log.info("gaming-mode: gaming mode turned off while waiting; unload skipped")
                 self._set("note", "")
                 return
-            info = self._info()
+            info = self._info(api_key)
             if not info or not server.server_alive(info):
                 self._set("unloaded", True)
                 self._set("note", i18n.t("unload_runtime_gone"))

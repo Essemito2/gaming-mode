@@ -1388,5 +1388,136 @@ class TestDeclaredKeyAndRedirects(unittest.TestCase):
         self.assertEqual(RedirectTrap.hits, [None])  # followed, no key sent
 
 
+class TestScopedKeyResolution(unittest.TestCase):
+    """Catalog review follow-up (2026-12-22): the Strata engine key must be
+    read through the ACTIVE profile's secret scope (``agent.secret_scope.get_secret``),
+    so a gateway serving several profiles never uses one profile's key for
+    another — and the value resolved in the request context (``on``) is handed
+    to the background unload worker instead of it re-resolving the key later,
+    outside that context.
+
+    The suite stays hermes-free: the scope module is injected as a stub that
+    stands in for the bound profile scope (same pattern as ``_fake_events``)."""
+
+    def setUp(self):
+        FakeStrata.loaded = True
+        FakeStrata.busy = False
+        FakeStrata.queued = 0
+        FakeStrata.unload_calls = 0
+        FakeStrata.extra_models = None
+        FakeStrata.redirect_to = None
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.strata_dir = self.tmp / "strata-instances"
+        self.strata_dir.mkdir()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeStrata)
+        self._t = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._t.start()
+        self.port = self._httpd.server_address[1]
+        # the process env carries ANOTHER profile's declaration on purpose:
+        # the scoped read must win over it (cross-profile leak guard)
+        self._env = unittest.mock.patch.dict(
+            os.environ, {
+                "HERMES_GAMING_STRATA_DIR": str(self.strata_dir),
+                "HERMES_GAMING_STRATA_STATE_DIR": "/nonexistent",
+                "HERMES_GAMING_STRATA_API_KEY": "***",
+            })
+        self._env.start()
+        self.router_json = _write_server_json(self.tmp, "http://127.0.0.1:1/v1")
+
+    def tearDown(self):
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+        self._env.stop()
+        self._tmp.cleanup()
+
+    def _fake_secret_scope(self, mapping=None, raise_exc=None):
+        """Inject a stub ``agent.secret_scope`` whose ``get_secret`` answers
+        from *mapping* — the stub stands in for the ACTIVE profile's bound
+        scope — or raises *raise_exc* (no scope bound while multiplexing is
+        on, the real module's fail-closed signal)."""
+        state = {"mapping": dict(mapping or {}), "raise": raise_exc}
+
+        def get_secret(name, default=None):
+            if state["raise"] is not None:
+                raise state["raise"]
+            val = state["mapping"].get(name)
+            return default if val is None else val
+
+        class UnscopedSecretError(RuntimeError):
+            pass
+
+        pkg = types.ModuleType("agent")
+        pkg.__path__ = []
+        mod = types.ModuleType("agent.secret_scope")
+        mod.get_secret = get_secret
+        mod.UnscopedSecretError = UnscopedSecretError
+        for name, fake in (("agent", pkg), ("agent.secret_scope", mod)):
+            had = name in sys.modules
+            prev = sys.modules.get(name)
+            sys.modules[name] = fake
+
+            def restore(name=name, had=had, prev=prev):
+                if had:
+                    sys.modules[name] = prev
+                else:
+                    sys.modules.pop(name, None)
+
+            self.addCleanup(restore)
+        return state
+
+    def test_scoped_read_wins_over_env_and_instance_file(self):
+        # three candidate sources, three different values: only the ACTIVE
+        # profile's scope may win — the process env carries another profile's
+        # declaration, the instance file a stale one (never scraped since v0.8.0)
+        self._fake_secret_scope(mapping={"HERMES_GAMING_STRATA_API_KEY": FakeStrata.key})
+        _write_instance(self.tmp, self.port, key="file-stale-key")
+        self.assertEqual(server.strata_api_key(), FakeStrata.key)
+        info = server.strata_info()
+        self.assertIsNotNone(info)
+        self.assertEqual(info["key"], FakeStrata.key)
+
+    def test_unscoped_read_fails_closed_to_keyless(self):
+        # multiplexing on with no profile scope bound: get_secret raises —
+        # the plugin fails closed to keyless, never to the process env
+        self._fake_secret_scope(raise_exc=RuntimeError("no profile scope bound"))
+        _write_instance(self.tmp, self.port)
+        self.assertEqual(server.strata_api_key(), "")
+        # the engine demands auth: keyless probing leaves it undetected
+        self.assertIsNone(server.strata_info())
+
+    def test_undeclared_key_stays_empty_under_multiplexing(self):
+        # scope bound but this profile never declared the key: empty (keyless),
+        # NOT the process env's value
+        self._fake_secret_scope(mapping={})
+        _write_instance(self.tmp, self.port)
+        self.assertEqual(server.strata_api_key(), "")
+        self.assertIsNone(server.strata_info())
+
+    def test_request_context_key_is_handed_to_the_unload_worker(self):
+        # 'on' resolves the key in the request context (the stub scope stands
+        # in for the bound profile); the worker then unloads with that
+        # handed-over value even though the scope flips to unresolvable
+        # underneath it — it never re-resolves the key out of context
+        state = self._fake_secret_scope(mapping={"HERMES_GAMING_STRATA_API_KEY": FakeStrata.key})
+        _write_instance(self.tmp, self.port)
+        spawned = []
+        gm = core.GamingMode(state=FakeState(), server_info_path=self.router_json,
+                             spawn=lambda fn, name: spawned.append((fn, name)))
+        res = gm.op_on()
+        self.assertTrue(res["success"])
+        self.assertEqual(len(spawned), 1)
+        # the request ends and the scope becomes unresolvable before the
+        # worker thread runs
+        state["mapping"] = {}
+        state["raise"] = RuntimeError("no profile scope bound")
+        fn, _name = spawned[0]
+        fn()
+        self.assertEqual(FakeStrata.unload_calls, 1)
+        self.assertTrue(gm._get("unloaded"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,11 +44,14 @@ unloaded model would make the router load it straight back.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from urllib.parse import quote
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
+
+log = logging.getLogger("gaming_mode")
 
 
 class RouterError(Exception):
@@ -104,17 +107,42 @@ def strata_api_key() -> str:
     files — those are read for host/port/model discovery only. Unset (the
     common case: the terminal build's API is unauthenticated) means keyless
     probing; an engine that demands auth then stays undetected rather than
-    the plugin guessing at credentials."""
-    return os.environ.get("HERMES_GAMING_STRATA_API_KEY", "")
+    the plugin guessing at credentials.
+
+    Resolution is profile-aware (catalog review, 2026-12-22): when Hermes is
+    importable the key is read through ``agent.secret_scope.get_secret``, so
+    a gateway serving several profiles resolves the ACTIVE profile's
+    declaration instead of whichever profile happens to own the process
+    environment. Callers inside a request (command/dashboard) context get the
+    scoped value; a read that cannot resolve (no profile scope bound while
+    multiplexing is on) fails closed to keyless — the same semantics as an
+    unset declaration. Without Hermes (standalone tests) the process env is
+    the only source, exactly as before."""
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:
+        return os.environ.get("HERMES_GAMING_STRATA_API_KEY", "")
+    try:
+        val = get_secret("HERMES_GAMING_STRATA_API_KEY", "")
+    except Exception:
+        log.debug("gaming-mode: Strata key not resolvable in this context "
+                  "(no profile scope bound); failing closed to keyless",
+                  exc_info=True)
+        return ""
+    return val or ""
 
 
-def _strata_candidates() -> list[dict]:
+def _strata_candidates(api_key: str | None = None) -> list[dict]:
     """Strata instance files as runtime infos, newest first — host/port/model
     only, never credentials (Strata rewrites the file and restarts the engine
     on every settings change, so the newest mtime is the live instance). The
     engine key is the user-declared :func:`strata_api_key`; a wrong or absent
     declaration gets a 401 on /status and :func:`_strata_probe` rejects the
-    candidate."""
+    candidate. Callers that resolved the key inside a bound-profile context
+    (the command/dashboard request, catalog review 2026-12-22) pass it as
+    ``api_key`` so a background worker never re-resolves the key outside that
+    context; ``None`` resolves it here."""
+    key = strata_api_key() if api_key is None else api_key
     try:
         files = sorted(strata_instances_dir().glob("*.json"),
                        key=lambda p: p.stat().st_mtime, reverse=True)
@@ -134,7 +162,7 @@ def _strata_candidates() -> list[dict]:
             continue
         host = str(data.get("host") or "127.0.0.1")
         out.append({"base": f"http://{host}:{port}",
-                    "key": strata_api_key(),
+                    "key": key,
                     "pid": 0,
                     "runtime": "strata",
                     "model": data.get("model_name") or "",
@@ -279,13 +307,15 @@ def _strata_probe(c: dict) -> bool:
         return True
 
 
-def strata_info() -> dict | None:
+def strata_info(api_key: str | None = None) -> dict | None:
     """Detect a running Strata engine, or None.
 
     Both Strata builds are probed: the AppImage engine instance files and the
     terminal build's runtime state dir; the first live candidate wins.
+    ``api_key`` is an already-resolved engine key (resolved in the active
+    profile's context); ``None`` resolves it here via :func:`strata_api_key`.
     """
-    for c in _strata_candidates() + _strata_terminal_candidates():
+    for c in _strata_candidates(api_key) + _strata_terminal_candidates():
         if _strata_probe(c):
             return c
     return None
@@ -314,10 +344,13 @@ def _router_server_info(path: str | os.PathLike | None = None) -> dict | None:
     return None
 
 
-def server_info(path: str | os.PathLike | None = None) -> dict | None:
+def server_info(path: str | os.PathLike | None = None,
+               api_key: str | None = None) -> dict | None:
     """Return ``{base, key, pid, runtime}`` for the local model runtime — a
-    running Strata engine first, then the llama.cpp router — or None."""
-    return strata_info() or _router_server_info(path)
+    running Strata engine first, then the llama.cpp router — or None.
+    ``api_key`` is an already-resolved Strata engine key (resolved in the
+    active profile's context by the caller); ``None`` resolves it here."""
+    return strata_info(api_key) or _router_server_info(path)
 
 
 # ---------------- HTTP ----------------
